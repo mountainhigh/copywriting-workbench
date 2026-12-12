@@ -14,6 +14,9 @@ const profile = join(temp, 'client');
 const dir = process.arch === 'arm64' ? 'mac-arm64' : 'mac';
 const binary = (kind, name) => {
   const bundle = resolve('.test-output/macos', kind, dir, name + '.app');
+  if (process.env.CW_TEST_RCODESIGN) {
+    execFileSync(process.env.CW_TEST_RCODESIGN, ['sign', '--timestamp-url', 'none', bundle], { stdio: 'inherit' });
+  }
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', bundle], { stdio: 'inherit' });
   return join(bundle, 'Contents/MacOS', name);
 };

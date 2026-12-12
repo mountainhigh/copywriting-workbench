@@ -49,7 +49,9 @@ for (const kind of kinds) {
         category: 'public.app-category.productivity',
         icon: macOutput + '/icon.icns',
         artifactName: name + '-${version}-macOS-${arch}.${ext}',
-        ...(process.env.CW_MAC_ADHOC === '1' ? { identity: '-', hardenedRuntime: false } : {}),
+        ...(process.env.CW_MAC_TEST === '1' && process.env.CW_TEST_RCODESIGN
+          ? { identity: null }
+          : process.env.CW_MAC_ADHOC === '1' ? { identity: '-', hardenedRuntime: false } : {}),
       },
       portable: { artifactName: name + '-${version}-${arch}-portable.${ext}' }
     }
