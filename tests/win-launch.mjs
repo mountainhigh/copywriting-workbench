@@ -6,8 +6,8 @@ import { launch, evaluateCall, waitUntil } from './windows-driver.mjs';
 
 const binaries = [
   ['client ZIP 内程序', 'release/client/win-unpacked/CopywritingWorkbench.exe', 'electronAPI'],
-  ['client 便携程序', 'release/client/CopywritingWorkbench-1.1.0-x64-portable.exe', 'electronAPI'],
-  ['admin 便携程序', 'release/admin/CopywritingWorkbenchAdmin-1.1.0-x64-portable.exe', 'adminAPI']
+  ['client 便携程序', 'release/client/CopywritingWorkbench-1.2.0-x64-portable.exe', 'electronAPI'],
+  ['admin 便携程序', 'release/admin/CopywritingWorkbenchAdmin-1.2.0-x64-portable.exe', 'adminAPI']
 ];
 
 for (const [name, file, bridge] of binaries) {

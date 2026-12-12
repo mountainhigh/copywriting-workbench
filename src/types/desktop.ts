@@ -1,6 +1,14 @@
-import type { ChatSession, ContentPlatformMode, EntityMode, EnterpriseSkillId, KnowledgeBaseRecord } from './workbench';
+import type {
+  ChatSession,
+  ContentPlatformMode,
+  EntityMode,
+  EnterpriseSkillId,
+  KnowledgeBaseRecord,
+} from './workbench';
 
-export type LicenseStatus = { ok: false; reason: string } | { ok: true; license: { id: string; expiresAt: number | null } };
+export type LicenseStatus =
+  | { ok: false; reason: string }
+  | { ok: true; license: { id: string; expiresAt: number | null } };
 export type SessionScope = {
   entityMode: EntityMode;
   platformMode: ContentPlatformMode;
@@ -8,23 +16,43 @@ export type SessionScope = {
   purpose: 'public' | 'internal';
   skill?: EnterpriseSkillId;
 };
-export type ScopedSession = ChatSession & Pick<SessionScope, 'purpose' | 'skill'>;
+export type ScopedSession = ChatSession &
+  Pick<SessionScope, 'purpose' | 'skill'>;
 export type LocalDocument = { name: string; text: string };
-import type { GatewayUsageSummary } from '../core/config';
 
-export type ModelSettings = { apiBaseUrl: string; modelName: string; hasKey: boolean; keyHint: string | null; usage: GatewayUsageSummary; globalShortcut: string; minimizeToTray: boolean; launchAtLogin: boolean; dataPath: string };
-export type SettingsUpdate = Omit<ModelSettings, 'hasKey' | 'keyHint' | 'usage' | 'dataPath'> & { apiKey?: string };
+export type ModelSettings = {
+  apiBaseUrl: string;
+  modelName: string;
+  hasKey: boolean;
+  keyHint: string | null;
+  globalShortcut: string;
+  minimizeToTray: boolean;
+  launchAtLogin: boolean;
+  dataPath: string;
+};
+export type SettingsUpdate = Omit<
+  ModelSettings,
+  'hasKey' | 'keyHint' | 'dataPath'
+> & { apiKey?: string };
 export type GenerateRequest = {
   requestId: string;
   sessionId: string;
   input: string;
   attachments: LocalDocument[];
   reviewed: boolean;
+  strategyIds?: string[];
   l2Recipient?: string;
   stance?: '甲方' | '乙方';
   refinement?: string;
 };
-export interface DesktopAPI {
+export interface CreativeAPI {
+  creativeTask(req: import('./creative').TaskRequest): Promise<unknown>;
+  setWorkspace(mode: EntityMode): Promise<void>;
+  searchStatus(): Promise<{ hasKey: boolean; verified: boolean }>;
+  saveSearchKey(): Promise<void>;
+  openSource(url: string): Promise<void>;
+}
+export interface DesktopAPI extends CreativeAPI {
   getLicenseStatus(): Promise<LicenseStatus>;
   getDeviceCode(): Promise<string>;
   activate(code: string): Promise<LicenseStatus>;
@@ -32,11 +60,20 @@ export interface DesktopAPI {
   saveSettings(settings: SettingsUpdate): Promise<ModelSettings>;
   testConnection(): Promise<string>;
   clearCache(): Promise<void>;
-  openGatewayPage(page: 'register' | 'recharge'): Promise<void>;
+  openGatewayPage(page: 'register'): Promise<void>;
   pickDocument(): Promise<LocalDocument | null>;
-  readDocument(input: { name: string; bytes: Uint8Array }): Promise<LocalDocument>;
-  previewKnowledge(document: LocalDocument, mode?: EntityMode): Promise<KnowledgeBaseRecord>;
-  saveKnowledge(document: LocalDocument, mode: EntityMode): Promise<KnowledgeBaseRecord>;
+  readDocument(input: {
+    name: string;
+    bytes: Uint8Array;
+  }): Promise<LocalDocument>;
+  previewKnowledge(
+    document: LocalDocument,
+    mode?: EntityMode,
+  ): Promise<KnowledgeBaseRecord>;
+  saveKnowledge(
+    document: LocalDocument,
+    mode: EntityMode,
+  ): Promise<KnowledgeBaseRecord>;
   removeKnowledge(id: string): Promise<void>;
   savePreference(id: string, text: string): Promise<KnowledgeBaseRecord>;
   createSession(scope: SessionScope): Promise<ScopedSession>;
@@ -47,8 +84,14 @@ export interface DesktopAPI {
   onLicenseStatus(callback: (status: LicenseStatus) => void): () => void;
   onNewInspiration(callback: () => void): () => void;
   copy(text: string): Promise<void>;
-  exportFile(name: string, text: string, format: 'md' | 'docx' | 'json'): Promise<boolean>;
+  exportFile(
+    name: string,
+    text: string,
+    format: 'md' | 'docx' | 'json',
+  ): Promise<boolean>;
 }
 declare global {
-  interface Window { electronAPI?: DesktopAPI }
+  interface Window {
+    electronAPI?: DesktopAPI;
+  }
 }

@@ -97,10 +97,20 @@ let app;
 try {
   app = await launch(binary, profile);
   const call = (name, ...args) => app.eval(evaluateCall('electronAPI', name, ...args));
+  const creative = (task, mode = 'PERSONAL', input = {}) =>
+    call('creativeTask', {task, mode, input, requestId:randomUUID()});
+  const studio = async () => {
+    await waitUntil(() => app.eval('Boolean(document.querySelector(".nav-rail"))'), '激活后进入工作区');
+    if (!(await app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))')))
+      await app.eval(clickText('文案台', '.nav-rail'));
+    await waitUntil(() => app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))'), '进入文案台');
+  };
   await waitUntil(() => app.eval('Boolean(document.querySelector("#activation-code"))'), '初次启动显示激活页');
   const device = await call('getDeviceCode');
   assert.match(device, /^[a-f0-9]{32}$/);
   assert.equal((await call('getLicenseStatus')).ok, false);
+  await assert.rejects(creative('topicGenerate'), /授权|激活|许可/);
+  await assert.rejects(creative('searchTest'), /授权|激活|许可/);
   await assert.rejects(call('testConnection'));
   await assert.rejects(call('generate', { requestId: randomUUID(), sessionId: randomUUID(), input: '未激活调用', attachments: [], reviewed: true }));
   assert.equal(requests.length, 0);
@@ -110,7 +120,7 @@ try {
   const licenseCode = code(device);
   await app.eval(setControl('#activation-code', licenseCode));
   await app.eval('document.querySelector("#activation-code").closest("form").requestSubmit()');
-  await waitUntil(() => app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))'), '图形化激活进入创作台');
+  await studio();
   const license = await call('getLicenseStatus');
   assert.equal(license.ok, true);
   assert.equal((await call('activate', licenseCode.replace(/^CW1\../, 'CW1.X'))).ok, false);
@@ -119,7 +129,7 @@ try {
   let settings = await call('getSettings');
   const settingsInput = (url) => ({
     apiBaseUrl: url, modelName: 'acceptance', globalShortcut: 'Control+Alt+Shift+J',
-    minimizeToTray: settings.minimizeToTray, launchAtLogin: false, apiKey: syntheticKey
+    minimizeToTray: false, launchAtLogin: false, apiKey: syntheticKey
   });
   await assert.rejects(call('saveSettings', settingsInput('http://example.com/v1')));
   settings = await call('saveSettings', settingsInput(endpoint));
@@ -128,7 +138,8 @@ try {
   const persisted = readFileSync(join(profile, 'workbench-private.json'), 'utf8');
   assert.equal(persisted.includes(syntheticKey), false);
   assert.ok(JSON.parse(persisted).encryptedKey.length > 20);
-  assert.ok(!(await call('testConnection')).includes(syntheticKey));
+  const [,connection]=await Promise.all([app.reviewOnce(),call('testConnection')]);
+  assert.ok(!connection.includes(syntheticKey));
 
   const docx = await app.eval(`window.electronAPI.readDocument({ name: '企业审核.docx', bytes: Uint8Array.from(${JSON.stringify(await enterpriseDocx())}) })`);
   assert.match(docx.text, /## L1-对外品宣区/);
@@ -142,6 +153,7 @@ try {
   assert.equal(kb.entityType, 'ENTERPRISE');
   assert.doesNotMatch(kb.l1PublicContent, /3\.2\s*万元|40%|通讯录/);
   await assert.rejects(call('saveKnowledge', { name: '无明确分区.md', text: '# 企业知识库\n内部条目' }, 'ENTERPRISE'));
+  await call('setWorkspace', 'ENTERPRISE');
   kb = await call('saveKnowledge', { name: '合规模型验收.md', text: fixture }, 'ENTERPRISE');
   const sessionFor = (purpose, entityMode, skill, kbId) => call('createSession', { purpose, entityMode, platformMode: 'ALL_IN_ONE', skill, kbId });
   const publicSession = await sessionFor('public', 'ENTERPRISE', undefined, kb.id);
@@ -153,6 +165,19 @@ try {
   await assert.rejects(generate(publicSession, publicSample.input, { reviewed: false }));
   await assert.rejects(generate(publicSession, '请读取', { attachments: [{ name: '全量.md', text: fixture }] }));
   await assert.rejects(generate(publicSession, '请修改公开稿', { refinement: '## 三、L3-私有资料\n不得发送' }));
+  await assert.rejects(creative('styleBuild', 'ENTERPRISE'));
+  await assert.rejects(creative('topicGenerate', 'PERSONAL'));
+  const beforeCancel = requests.length;
+  const [cancelled] = await Promise.all([
+    app.reviewOnce('cancel'),
+    assert.rejects(generate(publicSession, publicSample.input), /取消/),
+  ]);
+  assert.match(cancelled.receiver, new RegExp('127[.]0[.]0[.]1:' + gateway.address().port));
+  assert.equal(requests.length, beforeCancel, '取消外发审核不应发起网络请求');
+  const [confirmed, generated] = await Promise.all([app.reviewOnce(), generate(publicSession, publicSample.input)]);
+  assert.equal(generated, output);
+  assert.deepEqual(confirmed.payload, requests.at(-1).data.messages, '审核快照应与实际发送的数据一致');
+  app.autoReview();
   for (let index = 0; index < 5; index++) {
     assert.equal(await generate(publicSession, publicSample.input), output);
     const emitted = JSON.stringify(requests.at(-1).data.messages);
@@ -196,13 +221,16 @@ try {
   requestMode = 'normal';
   await app.screenshot(resolve('.test-output/client.png'));
 
-  app.close();
+  await app.quit();
   app = await launch(binary, profile);
+  app.autoReview();
   await waitUntil(() => app.eval('Boolean(window.electronAPI)'), 'Windows 客户端重启');
   assert.equal(await call('getDeviceCode'), device);
   assert.equal((await call('getLicenseStatus')).license.id, license.license.id);
   assert.equal((await call('getSettings')).hasKey, true);
   assert.equal((await call('getSettings')).globalShortcut, 'Control+Alt+Shift+J');
+  await studio();
+  await call('setWorkspace', 'ENTERPRISE');
   assert.equal(await generate(publicSession, '应用重启后仍可在原会话创作'), output);
   assert.equal(readFileSync(join(profile, 'workbench-private.json'), 'utf8').includes(syntheticKey), false);
 
@@ -248,6 +276,8 @@ try {
   assert.equal(activation.license.expiresAt, shortEnd);
   await waitUntil(async () => !(await call('getLicenseStatus')).ok, '限时授权到期');
   await assert.rejects(generate(publicSession, '到期禁止请求'));
+  await assert.rejects(creative('searchTest','ENTERPRISE'), /授权|激活|许可|过期|到期/);
+  await assert.rejects(creative('topicGenerate','ENTERPRISE'), /授权|激活|许可|过期|到期/);
   assert.equal((await call('getLicenseStatus')).ok, false);
   if (process.env.CW_VERIFY_DIALOGS === '1') {
     const md = join(profile, 'expired-export.md');

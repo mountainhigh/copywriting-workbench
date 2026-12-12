@@ -18,7 +18,8 @@ export function parseKnowledgeBase(
   const entityType: EntityMode = isEnterpriseDetected ? 'ENTERPRISE' : 'PERSONAL';
 
   // 2. 提取 5 项核心 DNA（兼容个人与企业极速挂载卡字段）
-  let dnaSource = normalized;
+  // 个人私有管理区的 DNA 也不得出现在工作区速览。
+  const dnaSource = normalized.split(/^#{1,6}\s*私有管理库/m)[0];
   const extractField = (patterns: RegExp[], fallback: string): string => {
     for (const re of patterns) {
       const m = dnaSource.match(re);

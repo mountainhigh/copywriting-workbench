@@ -1,0 +1,164 @@
+.cw-planning,
+.cw-analysis {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.cw-planning [role='alert'],
+.cw-analysis [role='alert'] {
+  color: var(--red);
+  background: #fff6f5;
+  padding: 10px 12px;
+  border-radius: 6px;
+}
+.cw-planning summary,
+.cw-analysis summary {
+  color: var(--navy);
+  cursor: pointer;
+  margin: 5px 0;
+}
+.cw-planning .row h2,
+.cw-analysis .row h2 {
+  margin-right: auto;
+}
+.cw-analysis .panel {
+  min-width: 0;
+}
+.cw-analysis :is(p, h3) {
+  margin: 0;
+  line-height: 1.7;
+}
+.cw-analysis .cw-analysis-section {
+  border-top: 1px solid var(--line);
+  padding: 12px 0 3px;
+}
+.cw-analysis-section p {
+  margin-top: 5px;
+}
+.cw-analysis .cw-article {
+  white-space: pre-wrap;
+  padding: 12px;
+  background: var(--canvas);
+  max-height: 200px;
+  overflow: auto;
+  line-height: 1.7;
+  border-radius: 6px;
+  margin-block: 8px;
+}
+.cw-analysis .cw-method {
+  color: var(--green);
+}
+.cw-analysis .cw-analysis-empty {
+  padding: 64px 8px;
+  color: var(--muted);
+  text-align: center;
+}
+.cw-analysis-empty svg {
+  color: var(--blue);
+  display: block;
+  margin: 0 auto 16px;
+}
+.cw-plan-controls {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.cw-planning .cw-plan-options {
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+  margin: 0;
+}
+.cw-planning label.cw-plan-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-block: 5px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cw-planning details label.cw-plan-check {
+  display: flex;
+  margin-top: 10px;
+}
+.cw-planning label.cw-plan-check input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--navy);
+}
+.cw-plan-review {
+  border-radius: 8px;
+  padding: 18px;
+  background: #f1f6fb;
+}
+.cw-preview-item,
+.cw-week-list .cw-day {
+  display: grid;
+  grid-template-columns: 102px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 15px 0;
+}
+.cw-preview-item p,
+.cw-entry-info p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #61768d;
+  line-height: 1.7;
+}
+.cw-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.cw-entry + .cw-entry {
+  border-top: 1px dashed var(--line);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.cw-entry-info {
+  flex: 1 1 240px;
+}
+.cw-entry-info button {
+  margin-top: 6px;
+}
+.cw-planning .cw-entry > .row > select {
+  width: auto;
+  margin: 0;
+}
+.cw-planning .cw-entry.stack {
+  align-items: stretch;
+}
+.cw-planning .cw-day time {
+  display: inline-block;
+  color: var(--navy);
+  font-weight: 600;
+}
+.cw-planning time.cw-today {
+  color: var(--green);
+}
+.cw-week-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+.cw-week-grid .cw-day {
+  background: var(--canvas);
+  border-radius: 8px;
+  padding: 12px;
+}
+.cw-week-grid time {
+  margin-bottom: 12px;
+}
+.cw-week-grid .cw-entry-info {
+  flex-basis: 100%;
+}
+@media (max-width: 1060px) {
+  .cw-plan-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cw-week-list .cw-day {
+    grid-template-columns: 1fr;
+  }
+}

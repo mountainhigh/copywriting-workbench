@@ -1,6 +1,8 @@
+// V1.1 archived gateway regression: git show ae3b754:tests/web-gateway.mjs.
+// V1.2 Web is static. Use a temporary profile and a same-origin loopback server only.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { clickText, launch, setControl, waitUntil } from './windows-driver.mjs';
@@ -13,7 +15,6 @@ const browser = [
 if (!browser) throw new Error('请通过 CW_BROWSER_EXE 指定 Chrome 或 Edge 的路径。');
 const outputDir = resolve(process.argv[2] ?? 'dist');
 const scratch = mkdtempSync(join(tmpdir(), 'cw-web-test-'));
-const localKey = 'sk-fixture-local-7788';
 const vipKey = 'sk-fixture-vip-1234';
 const requests = [];
 const mime = {
@@ -23,251 +24,188 @@ const mime = {
   '.json': 'application/json',
   '.png': 'image/png',
 };
-let url;
-let activeProfile;
-const openPage = (profile, page) => launch(browser, profile, [
-  '--headless=new', '--window-size=1280,820', '--disable-background-networking',
-  '--disable-sync', '--no-first-run', '--no-default-browser-check', page
-]);
 
-const server = createServer(async (request, response) => {
+const server = createServer((request, response) => {
   const pathname = new URL(request.url, 'http://localhost').pathname;
-  if (pathname === '/v1/chat/completions') {
-    let body = '';
-    for await (const chunk of request) body += chunk;
-    requests.push({
-      bearer: request.headers.authorization,
-      data: JSON.parse(body),
-    });
-    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    response.write(
-      'data: {"choices":[{"delta":{"content":"### 朋友圈主文 A\\nWeb 网关测试正文"}}]}\n\n'
-    );
-    response.end(
-      'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\ndata: [DONE]\n\n'
-    );
-    return;
+  if (pathname === '/seed') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    return response.end('<!doctype html><title>Fixture</title><body>测试库</body>');
   }
-  const file = resolve(
-    outputDir,
-    '.' + (pathname === '/' ? '/index.html' : pathname)
-  );
+  if (pathname === '/abort.js') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript' });
+    return response.end('(' + abortUpgrade.toString() + ')()');
+  }
+  if (request.method !== 'GET' || pathname.startsWith('/v1/')) requests.push(request.url);
+  const file = resolve(outputDir, '.' + (['/', '/abort'].includes(pathname) ? '/index.html' : pathname));
   try {
     if (!file.startsWith(outputDir + sep)) throw new Error();
-    response.writeHead(200, {
-      'Content-Type': mime[extname(file)] ?? 'application/octet-stream',
-    });
-    response.end(readFileSync(file));
+    const bytes = readFileSync(file);
+    response.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream' });
+    response.end(pathname === '/abort'
+      ? bytes.toString().replace('<head>', '<head><script src="/abort.js"></script>')
+      : bytes);
   } catch {
-    if (!response.headersSent) response.writeHead(404);
+    response.writeHead(404);
     response.end();
   }
 });
-const checked = (app, selector) =>
-  waitUntil(
-    () =>
-      app.eval(`Boolean(document.querySelector(${JSON.stringify(selector)}))`),
-    selector,
-    45_000
-  );
-const text = (app, value, within = 'body') =>
-  app.eval(clickText(value, within));
-let current;
+
+// Real Chromium IndexedDB transaction, aborted at the same version-change boundary
+// as a storage error. This injection is served only on the test-specific /abort path.
+function abortUpgrade() {
+  const open = IDBFactory.prototype.open;
+  IDBFactory.prototype.open = function(...args) {
+    const request = open.apply(this, args);
+    if (args[0] === 'copywriting-workbench-v1') {
+      request.addEventListener('upgradeneeded', () => request.transaction.abort());
+    }
+    return request;
+  };
+}
+
+async function seed() {
+  const schema = {
+    knowledgeBases: ['entityType', 'updatedAt', 'isActive'],
+    sessions: ['entityMode', 'platformMode', 'updatedAt', 'kbId'],
+    messages: ['sessionId', 'createdAt'],
+    draftAssets: ['platform', 'entityType', 'status', 'isStarred', 'updatedAt'],
+    inspirations: ['createdAt', 'isConverted'],
+  };
+  const updatedAt = Date.now();
+  const records = {
+    knowledgeBases: { id: 'kb-old', name: '旧库', fileName: '旧库.md', rawContent: '待审核', l1PublicContent: '', l2InternalContent: '', blockedCharCount: 0, entityType: 'PERSONAL', reviewed: false, dna: {}, isActive: false, updatedAt },
+    sessions: { id: 'session-old', title: '旧会话', platformMode: 'MOMENTS', entityMode: 'PERSONAL', purpose: 'public', updatedAt },
+    messages: { id: 'msg-old', sessionId: 'session-old', role: 'user', content: '旧消息', createdAt: updatedAt },
+    inspirations: { id: 'idea-old', text: '旧灵感', isConverted: false, createdAt: updatedAt },
+    draftAssets: { id: 'draft-old', title: '旧文稿测试', platform: 'MOMENTS', entityType: 'PERSONAL', status: 'DRAFT', isStarred: false, content: '旧文稿正文', charCount: 5, updatedAt },
+  };
+  localStorage.setItem('workbench_web_settings_v1', JSON.stringify({
+    apiBaseUrl: location.origin + '/v1', modelName: 'test-model-local',
+  }));
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.open('copywriting-workbench-v1', 10); // Dexie v1 × 10
+    req.onupgradeneeded = () => {
+      for (const [name, indexes] of Object.entries(schema)) {
+        const store = req.result.createObjectStore(name, { keyPath: 'id' });
+        indexes.forEach(index => store.createIndex(index, index));
+        store.add(records[name]);
+      }
+    };
+    req.onsuccess = () => { req.result.close(); resolve(); };
+    req.onerror = () => reject(req.error);
+  });
+  return records;
+}
+
+async function snapshot() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('copywriting-workbench-v1');
+    request.onsuccess = () => {
+      const db = request.result;
+      const stores = Array.from(db.objectStoreNames);
+      const tx = db.transaction(stores);
+      const rows = stores.map(name => tx.objectStore(name).getAll());
+      tx.oncomplete = () => resolve({
+        version: db.version,
+        tables: Object.fromEntries(stores.map((name, i) => [name, rows[i].result])),
+      });
+      tx.onabort = () => reject(tx.error);
+      db.close();
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
+let page;
+const checked = selector => waitUntil(() =>
+  page.eval('Boolean(document.querySelector(' + JSON.stringify(selector) + '))'), selector);
+const read = fn => page.eval('(' + fn.toString() + ')()');
+const click = (text, within) => page.eval(clickText(text, within));
+const download = async (button, selector, extension) => {
+  await click(button, selector);
+  const filename = await waitUntil(() =>
+    readdirSync(scratch).find(name => name.endsWith('.' + extension)), '下载 ' + extension);
+  return readFileSync(join(scratch, filename), 'utf8');
+};
+const verify = async (records, version) => {
+  const { tables, version: actual } = await read(snapshot);
+  assert.equal(actual, version);
+  for (const [table, row] of Object.entries(records)) {
+    assert.deepEqual(tables[table].filter(item => item.id === row.id), [row]);
+  }
+  for (const table of ['kbInterviews', 'sourceItems', 'topicItems', 'writingStrategies', 'contentAnalyses', 'creationPlans', 'planEntries']) {
+    assert.deepEqual(tables[table], version === 20 ? [] : undefined);
+  }
+};
 try {
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  url = 'http://127.0.0.1:' + server.address().port;
-  activeProfile = join(scratch, 'first');
-  mkdirSync(activeProfile);
-  current = await openPage(activeProfile, url);
-  await current.downloadTo(activeProfile);
-  await checked(current, '#gateway-pass-key');
-  assert.equal(await current.eval('typeof window.electronAPI'), 'undefined');
-  assert.equal(
-    await current.eval('document.querySelector("dialog details").open'),
-    false
-  );
-  assert.match(
-    await current.eval('document.querySelector("[name=gatewayBaseUrl]").value'),
-    /token\.zhisuaninfo\.com/
-  );
-  assert.equal(
-    await current.eval('document.querySelector("[name=gatewayModel]").value'),
-    'DeepSeek-V4.1-Flash'
-  );
-  await text(current, '暂不填 Key，先进入本地演示体验模式', 'dialog');
-  await text(current, '企业协同版', '.topbar');
-  await checked(current, '#enterprise-edition-title');
-  assert.match(
-    await current.eval('document.querySelector("dialog").textContent'),
-    /飞书、钉钉和 ERP/
-  );
-  await current.eval(
-    'document.querySelector("dialog button[aria-label=关闭]").click()'
-  );
-  await current.eval(
-    setControl('textarea[aria-label=创作素材]', '本地演示素材')
-  );
-  await text(current, '生成文案', '.composer');
-  await checked(current, '.output-card');
-  assert.equal(requests.length, 0);
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  page = await launch(browser, join(scratch, 'profile'), [
+    '--headless=new', '--window-size=1280,820', '--disable-background-networking',
+    '--disable-sync', '--no-first-run', '--no-default-browser-check', origin + '/seed',
+  ]);
+  await page.downloadTo(scratch);
+  const records = await read(seed);
+  await page.eval('void location.replace("/abort")');
+  await checked('#root > main[role=alert]');
+  await verify(records, 10);
+  console.log('B04 升级中止，原库与旧数据保留。');
 
-  await text(current, '绑定专属 Key', '.preview-ribbon');
-  await checked(current, '#gateway-pass-key');
-  await current.eval('document.querySelector("dialog details").open = true');
-  await current.eval(setControl('#gateway-pass-key', localKey));
-  await current.eval(setControl('[name=gatewayBaseUrl]', url + '/v1'));
-  await text(current, '立即激活使用', 'dialog');
-  await waitUntil(
-    () => current.eval('!document.querySelector("dialog[open]")'),
-    '绑定模型 Key'
-  );
-  await current.eval(
-    setControl(
-      'textarea[aria-label=创作素材]',
-      '浏览器模型真实请求使用模拟网关'
-    )
-  );
-  await current.eval(
-    'document.querySelector(".composer .review-check input").click()'
-  );
-  await text(current, '生成文案', '.composer');
-  await waitUntil(
-    () =>
-      current.eval(
-        'document.querySelector(".output-card-body")?.textContent.includes("Web 网关测试正文")'
-      ),
-    '模拟网关响应'
-  );
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].bearer, 'Bearer ' + localKey);
-  await text(current, 'Token 余额/消耗', '.topbar');
-  await waitUntil(
-    () =>
-      current.eval(
-        'document.querySelector("dialog")?.textContent.includes("sk-****7788")'
-      ),
-    '脱敏 Key'
-  );
-  assert.match(
-    await current.eval('document.querySelector("dialog").textContent'),
-    /缺少已确认单价/
-  );
-  assert.equal(
-    await current.eval(
-      `JSON.stringify(localStorage).includes(${JSON.stringify(localKey)})`
-    ),
-    false
-  );
-  await text(current, '打开高级设置', 'dialog');
-  await checked(current, '#settings-title');
-  assert.equal(
-    await current.eval(
-      'document.querySelector(".settings-modal").textContent.includes("最小化到托盘")'
-    ),
-    false
-  );
-  await current.eval(
-    'document.querySelector(".settings-modal button[aria-label=关闭]").click()'
-  );
+  await page.eval('void location.replace("/?campaign=fixture#key=' + vipKey + '&mode=enterprise")');
+  await checked('.topbar');
+  await verify(records, 20);
+  assert.equal(await page.eval('location.search + location.hash'), '?campaign=fixture');
+  assert.equal(await page.eval('typeof window.electronAPI'), 'undefined');
+  assert.equal(await page.eval('Boolean(document.querySelector("#gateway-pass-key,.token-trigger"))'), false);
+  assert.equal(await page.eval('JSON.stringify(localStorage).includes("' + vipKey + '")'), false);
+  assert.equal(await page.eval('indexedDB.databases().then(d=>d.some(x=>x.name.includes("web-secrets")))'), false);
+  assert.equal(await page.eval('JSON.parse(localStorage.workbench_web_settings_v1).modelName'), 'test-model-local');
+  assert.match(await page.eval('document.querySelector("meta[http-equiv]").content'), /connect-src 'self';/);
+  console.log('B01 升级成功，旧数据及配置保留，Web 不绑定 Key。');
 
-  await text(current, '存入文稿资产库', '.output-cards');
-  await text(current, '文稿库', '.nav-rail');
-  await checked(current, '.draft-row');
-  await current.eval('document.querySelector(".draft-row").click()');
-  await text(current, '导出 Word (.doc)', '.draft-actions');
-  const found = await waitUntil(async () => {
-    const { readdir } = await import('node:fs/promises');
-    return (await readdir(activeProfile)).find((name) => name.endsWith('.doc'));
-  }, '下载 .doc');
-  assert.match(
-    readFileSync(join(activeProfile, found), 'utf8'),
-    /Web 网关测试正文/
-  );
-  await text(current, '导出 Markdown', '.draft-actions');
-  const markdown = await waitUntil(async () => {
-    const { readdir } = await import('node:fs/promises');
-    return (await readdir(activeProfile)).find(name => name.endsWith('.md'));
-  }, '下载 .md');
-  assert.match(readFileSync(join(activeProfile, markdown), 'utf8'), /Web 网关测试正文/);
+  await click('热点发现', '.nav-rail');
+  await checked('.discovery-fields');
+  assert.equal(await page.eval('document.querySelector(".discovery-fields").disabled'), true);
+  assert.equal(await page.eval('document.querySelectorAll(".discovery-card").length'), 0);
+  await click('智能选题', '.nav-rail');
+  await checked('.source-list, .creative-page textarea');
+  assert.equal(await page.eval('Array.from(document.querySelectorAll(".creative-page button")).find(b=>b.textContent.includes("生成 5 个选题"))?.disabled'), true);
+  await click('文稿库', '.nav-rail');
+  await checked('.draft-row');
+  await page.eval('document.querySelector(".draft-row").click()');
+  assert.match(await download('导出 Word (.doc)', '.draft-actions', 'doc'), /旧文稿正文/);
+  assert.match(await download('导出 Markdown', '.draft-actions', 'md'), /旧文稿正文/);
+  await page.eval('document.querySelector(".topbar button[aria-label=打开设置]").click()');
+  await checked('.settings-modal');
+  assert.doesNotMatch(await page.eval('document.querySelector(".settings-modal").textContent'), /最小化到托盘|充值|Token 余额/);
+  assert.equal(await page.eval('Boolean(document.querySelector(".settings-modal input[type=password]:enabled"))'), false);
+  // Only acknowledge the backup warning for this isolated, synthetic profile.
+  await page.eval('void (window.confirm = text => { window.backupPrompt = text; return text.includes("本地备份") && text.includes("私有访谈"); })');
+  const backup = await download('导出本机数据备份 JSON', '.settings-modal', 'json');
+  assert.match(await page.eval('window.backupPrompt'), /完整私有访谈/);
+  assert.equal(backup.includes(vipKey), false);
+  assert.deepEqual(JSON.parse(backup).draftAssets, [records.draftAssets]);
+  await page.eval('document.querySelector(".settings-modal button[aria-label=关闭]").click()');
+  assert.equal(await page.eval('Boolean(document.querySelector("link[rel=manifest]"))'), true);
+  await waitUntil(() => page.eval(
+    'navigator.serviceWorker.getRegistrations().then(regs=>regs.some(reg=>reg.active))'
+  ), 'PWA Service Worker 注册');
 
-  await current.eval('document.querySelector(".topbar button[aria-label=打开设置]").click()');
-  await text(current, '导出本机数据备份 JSON', '.settings-modal');
-  const backupName = await waitUntil(async () => {
-    const { readdir } = await import('node:fs/promises');
-    return (await readdir(activeProfile)).find(name => name.endsWith('.json'));
-  }, '下载 .json 备份');
-  const backup = readFileSync(join(activeProfile, backupName), 'utf8');
-  assert.equal(JSON.parse(backup).draftAssets.length, 1);
-  assert.equal(backup.includes(localKey), false);
-  await current.eval(setControl('input[placeholder="https://api.example.com/v1"]', url + '/alt/v1'));
-  await text(current, '保存设置', '.settings-actions');
-  await waitUntil(() => current.eval('document.querySelector(".settings-status")?.textContent.includes("已保存")'), '保存其他网关');
-  await current.eval('document.querySelector(".settings-modal button[aria-label=关闭]").click()');
-  await checked(current, '#gateway-pass-key');
-  assert.equal(requests.length, 1, '更换接收方后不重用已有 Key 发请求');
-
-  assert.equal(
-    await current.eval('Boolean(document.querySelector("link[rel=manifest]"))'),
-    true
-  );
-  await waitUntil(
-    () =>
-      current.eval(
-        'navigator.serviceWorker.getRegistrations().then(regs => regs.some(reg => reg.active))'
-      ),
-    'PWA Service Worker 注册'
-  );
-  current.close();
-
-  activeProfile = join(scratch, 'vip');
-  mkdirSync(activeProfile);
-  current = await openPage(activeProfile, url + '/?campaign=fixture#key=' + vipKey + '&mode=enterprise');
-  await waitUntil(
-    () =>
-      current.eval(
-        'document.querySelector(".mode-control .selected")?.textContent === "企业官号"'
-      ),
-    'VIP 企业模式'
-  );
-  assert.equal(
-    await current.eval('location.search + location.hash'),
-    '?campaign=fixture'
-  );
-  assert.equal(
-    await current.eval(
-      `JSON.stringify(localStorage).includes(${JSON.stringify(vipKey)})`
-    ),
-    false
-  );
-  await text(current, 'Token 余额/消耗', '.topbar');
-  await waitUntil(
-    () =>
-      current.eval(
-        'document.querySelector("dialog")?.textContent.includes("sk-****1234")'
-      ),
-    'VIP Key 自动绑定'
-  );
-  current.close();
-  current = await openPage(activeProfile, url);
-  await waitUntil(
-    () =>
-      current.eval(
-        'Boolean(document.querySelector(".token-trigger")) && !document.querySelector("dialog[open]")'
-      ),
-    '重新打开浏览器'
-  );
-  await text(current, 'Token 余额/消耗', '.topbar');
-  await waitUntil(
-    () =>
-      current.eval(
-        'document.querySelector("dialog")?.textContent.includes("sk-****1234")'
-      ),
-    '浏览器 Key 重启恢复'
-  );
-  console.log(
-    '浏览器端引导、无网演示、真实模拟请求、脱敏用量、Word 下载、PWA 和 VIP 链接通过。'
-  );
+  await page.eval('void location.replace("/?reload=1")');
+  await waitUntil(() => page.eval('location.search === "?reload=1" && !!document.querySelector(".topbar")'), '再次载入');
+  await verify(records, 20);
+  await click('文案台', '.nav-rail');
+  await checked('.composer');
+  await page.eval(setControl('textarea[aria-label=创作素材]', '本地演示素材'));
+  await click('生成文案', '.composer');
+  await checked('.output-card');
+  assert.deepEqual(requests, []);
+  assert.deepEqual(await page.eval('performance.getEntriesByType("resource").filter(x=>["fetch","xmlhttprequest"].includes(x.initiatorType)).map(x=>x.name)'), []);
+  console.log('B02/B04/S05 浏览器本地预览、重复启动、旧文稿导出、PWA 和无联网检查通过。');
+} catch (error) {
+  if (page) await page.screenshot(resolve('.test-output/web-v12-error.png')).catch(() => {});
+  throw error;
 } finally {
-  current?.close();
+  page?.close();
   server.close();
 }

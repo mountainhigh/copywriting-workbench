@@ -65,6 +65,7 @@ export interface ChatMessage {
 }
 
 export interface ChatSession {
+  originPlanEntryId?:string; originTopicId?:string; sourceRefs?:string[]; strategyRefs?:string[];
   id: string;
   title: string;
   entityMode: EntityMode;
@@ -74,6 +75,7 @@ export interface ChatSession {
 }
 
 export interface DraftAsset {
+  originPlanEntryId?:string; originSessionId?:string; originTopicId?:string;
   id: string;
   title: string;
   platform: 'MOMENTS' | 'ARTICLE' | 'VIDEO' | 'ALL_IN_ONE';
@@ -88,6 +90,7 @@ export interface DraftAsset {
 }
 
 export interface InspirationItem {
+  entityMode?:EntityMode;
   id: string;
   text: string;
   isConverted: boolean;

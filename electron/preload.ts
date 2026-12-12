@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopAPI } from '../src/types/desktop';
 
 const api: DesktopAPI = {
+  creativeTask: (req) => ipcRenderer.invoke('creative:task', req),
+  setWorkspace: (mode) => ipcRenderer.invoke('creative:scope', mode),
+  searchStatus: () => ipcRenderer.invoke('search:status'),
+  saveSearchKey: () => ipcRenderer.invoke('search:save'),
+  openSource: (url) => ipcRenderer.invoke('source:open', url),
   getLicenseStatus: () => ipcRenderer.invoke('license:status'),
   getDeviceCode: () => ipcRenderer.invoke('license:device-code'),
   activate: (code) => ipcRenderer.invoke('license:activate', code),
@@ -28,7 +33,7 @@ const api: DesktopAPI = {
     const listener = (
       _event: Electron.IpcRendererEvent,
       id: string,
-      text: string
+      text: string,
     ) => callback(id, text);
     ipcRenderer.on('generation:chunk', listener);
     return () => ipcRenderer.removeListener('generation:chunk', listener);
@@ -36,7 +41,7 @@ const api: DesktopAPI = {
   onLicenseStatus: (callback) => {
     const listener = (
       _event: Electron.IpcRendererEvent,
-      status: Parameters<typeof callback>[0]
+      status: Parameters<typeof callback>[0],
     ) => callback(status);
     ipcRenderer.on('license:changed', listener);
     return () => ipcRenderer.removeListener('license:changed', listener);

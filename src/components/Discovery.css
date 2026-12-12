@@ -1,0 +1,98 @@
+.search-setting-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+.search-setting-line small,
+.discovery-card small {
+  display: block;
+  margin-top: 5px;
+  color: #657b92;
+  font-size: 12px;
+}
+.search-settings .settings-status {
+  overflow-wrap: anywhere;
+}
+.discovery-fields {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: grid;
+  grid-template-columns: 1.3fr 1.5fr 1fr 1fr auto;
+  align-items: center;
+  gap: 8px;
+}
+.discovery .discovery-fields > * {
+  min-width: 0;
+}
+.discovery .row h2,
+.discovery-footer strong {
+  margin-right: auto;
+}
+.discovery .discovery-quick button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.discovery-note {
+  padding: 10px 14px;
+  border-radius: 7px;
+  color: #875919;
+  background: #fff7e8;
+}
+.discovery .discovery-manual input:first-child {
+  flex: 1;
+  min-width: 170px;
+}
+.discovery .discovery-manual input[type='date'] {
+  width: 150px;
+}
+.discovery-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 15px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.discovery-card:last-child {
+  padding-bottom: 0;
+}
+.discovery-card p {
+  margin: 7px 0 0;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+  color: #475f77;
+}
+.discovery input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--navy);
+}
+.discovery-actions {
+  display: grid;
+  gap: 6px;
+}
+.discovery .discovery-actions button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.discovery-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 -3px 16px #1b365d0b;
+}
+@media (max-width: 1120px) {
+  .discovery-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

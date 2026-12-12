@@ -1,0 +1,160 @@
+.creative-page .iv {
+  overflow-wrap: anywhere;
+}
+.iv .iv-start {
+  padding: 28px;
+}
+.iv .iv-start > svg {
+  color: var(--blue);
+}
+.iv .iv-line {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+.iv .iv-line > span {
+  flex: 1;
+  min-width: 150px;
+}
+.iv .iv-top > b {
+  margin-right: auto;
+}
+.iv .iv-link {
+  border: none;
+  background: transparent;
+  color: var(--blue);
+  font-size: 12px;
+  padding: 5px 1px;
+}
+.iv .iv-link:hover {
+  text-decoration: underline;
+}
+.iv fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+  display: grid;
+  align-items: start;
+  gap: 16px;
+}
+.iv .iv-steps {
+  grid-template-columns: 160px minmax(0, 1fr) minmax(195px, 24%);
+}
+.iv nav.panel {
+  padding: 16px 10px;
+}
+.iv nav h3 {
+  padding-left: 10px;
+}
+.iv nav button {
+  width: 100%;
+  padding: 11px;
+  margin-block: 2px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  text-align: left;
+}
+.iv nav button[aria-current],
+.iv nav button:hover {
+  background: #edf3f9;
+  color: var(--navy);
+  font-weight: 600;
+}
+.iv .iv-question progress {
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border: none;
+  border-radius: 5px;
+  overflow: hidden;
+  margin: 14px 0 24px;
+}
+.iv progress::-webkit-progress-bar {
+  background: var(--line);
+}
+.iv progress::-webkit-progress-value {
+  background: var(--blue);
+}
+.iv .iv-question textarea {
+  min-height: 168px;
+  line-height: 1.7;
+}
+.iv .iv-summary > div {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.iv .iv-summary p {
+  margin: 5px 0 0;
+  line-height: 1.55;
+  font-size: 12px;
+  color: #59718b;
+}
+.iv .iv-summary small {
+  float: right;
+  color: var(--muted);
+}
+.iv .iv-review {
+  grid-template-columns: minmax(0, 1.2fr) minmax(300px, 1fr);
+}
+.iv .iv-preview {
+  position: sticky;
+  top: 8px;
+}
+.iv .iv-field {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.iv .iv-field b {
+  margin-right: auto;
+}
+.iv .iv-field label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+}
+.iv .iv-field input[type='checkbox'] {
+  width: auto;
+  margin: 0;
+  accent-color: var(--navy);
+}
+.iv .iv-field small {
+  color: var(--muted);
+}
+.iv .iv-field textarea {
+  min-height: 56px;
+  line-height: 1.6;
+  margin-top: 6px;
+}
+.iv pre {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  font: inherit;
+  background: var(--canvas);
+  margin: 14px 0;
+  border-radius: 6px;
+  padding: 16px;
+  max-height: 42vh;
+  overflow: auto;
+}
+.iv summary {
+  color: var(--navy);
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.iv .iv-preview pre {
+  line-height: 1.75;
+}
+@media (max-width: 1060px) {
+  .iv .iv-steps {
+    grid-template-columns: 146px minmax(0, 1fr);
+  }
+  .iv .iv-summary {
+    grid-column: 1/-1;
+  }
+}

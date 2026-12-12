@@ -1,3 +1,4 @@
+import type { CreativeRows } from '../types/creative';
 import Dexie, { type Table } from 'dexie';
 import { DEFAULT_API_BASE_URL, DEFAULT_MODEL_NAME } from '../core/config';
 import type {
@@ -23,6 +24,14 @@ class WorkbenchDatabase extends Dexie {
   draftAssets!: Table<DraftAsset, string>;
   inspirations!: Table<InspirationItem, string>;
 
+  kbInterviews!: Table<CreativeRows['kbInterviews'][number], string>;
+  sourceItems!: Table<CreativeRows['sourceItems'][number], string>;
+  topicItems!: Table<CreativeRows['topicItems'][number], string>;
+  writingStrategies!: Table<CreativeRows['writingStrategies'][number], string>;
+  contentAnalyses!: Table<CreativeRows['contentAnalyses'][number], string>;
+  creationPlans!: Table<CreativeRows['creationPlans'][number], string>;
+  planEntries!: Table<CreativeRows['planEntries'][number], string>;
+
   constructor() {
     super('copywriting-workbench-v1');
     this.version(1).stores({
@@ -31,6 +40,18 @@ class WorkbenchDatabase extends Dexie {
       messages: 'id, sessionId, createdAt',
       draftAssets: 'id, platform, entityType, status, isStarred, updatedAt',
       inspirations: 'id, createdAt, isConverted',
+    });
+    // Dexie 在单次版本事务中添加表，保留 v1 全部主键、索引及原记录。
+    const shared = 'id, workspaceId, [workspaceId+updatedAt]';
+    this.version(2).stores({
+      kbInterviews: shared + ', kbId',
+      sourceItems: shared + ', [workspaceId+canonicalUrlKey], canonicalUrlKey',
+      topicItems: shared + ', status, kbId',
+      writingStrategies: shared + ', kind',
+      contentAnalyses: shared,
+      creationPlans: shared + ', [workspaceId+startDate]',
+      planEntries:
+        shared + ', [workspaceId+date], planId, topicId, draftAssetId',
     });
   }
 }
@@ -48,7 +69,7 @@ const DEFAULT_SETTINGS: LocalSettings = {
 export function loadLocalSettings(): LocalSettings {
   try {
     const parsed = JSON.parse(
-      localStorage.getItem(SETTINGS_KEY) || '{}'
+      localStorage.getItem(SETTINGS_KEY) || '{}',
     ) as Partial<LocalSettings>;
     const safe: LocalSettings = {
       apiBaseUrl:
