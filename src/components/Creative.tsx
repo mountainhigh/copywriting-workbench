@@ -62,7 +62,7 @@ export function Creative({
       <div className="cw-wrap stack">
         <span className="eyebrow">内容创作　/　{personal ? '个人 IP' : '企业官号'}</span>
         {!ctx.enabled && (
-          <p className="muted">静态预览 · 请在已激活的 Windows 客户端使用创作和搜索服务。</p>
+          <p className="muted">静态预览 · 请在已激活的 桌面客户端使用创作和搜索服务。</p>
         )}
         {page === 'home' && (
           <>

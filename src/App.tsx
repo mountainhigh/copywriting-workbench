@@ -1,3 +1,4 @@
+import { displayShortcut } from './core/shortcut';
 import { Creative, destinations } from './components/Creative';
 import { StrategyPicker } from './components/Strategies';
 import { SearchSettings } from './components/Discovery';
@@ -82,6 +83,8 @@ import {
 import { demoCopy, demoSkill } from './core/localDemo';
 
 const desktopApi = (): DesktopAPI | undefined => window.electronAPI;
+const isMac = desktopApi()?.isMac === true;
+const desktopName = isMac ? 'macOS' : 'Windows';
 type BrowserRuntime = (typeof import('./core/webRuntime'))['webRuntime'];
 let browserRuntime: BrowserRuntime | undefined;
 const api = () => desktopApi() ?? browserRuntime;
@@ -679,7 +682,7 @@ export default function App() {
       const desktop = desktopApi();
       if (!desktop)
         throw new Error(
-          '静态预览不支持激活，请在 Windows 桌面客户端中输入激活码。',
+          '静态预览不支持激活，请在 桌面客户端中输入激活码。',
         );
       const next = await desktop.activate(activationCode.trim());
       if (!next.ok) setActivationError(next.reason);
@@ -1096,7 +1099,7 @@ export default function App() {
       if (api()) await api()!.exportFile(name, text, format);
       else if (format === 'docx') {
         setToast(
-          '静态预览不生成伪 DOCX 文件，请使用 Windows 桌面客户端导出 Word。',
+          '静态预览不生成伪 DOCX 文件，请使用 桌面客户端导出 Word。',
         );
       } else {
         const blob = new Blob([text], {
@@ -1222,7 +1225,7 @@ export default function App() {
   };
   const savePreference = async () => {
     if (!api() || !activeKb) {
-      setToast('请先在 Windows 桌面端挂载知识库');
+      setToast('请先在 桌面端挂载知识库');
       return;
     }
     const text = prompt('记录一条长期表达偏好');
@@ -1484,7 +1487,7 @@ export default function App() {
         <div className="top-actions">
           {enabled ? (
             <span className="shortcut">
-              {settings.globalShortcut.split('+').map((key, index) => (
+              {displayShortcut(settings.globalShortcut, isMac).split('+').map((key, index) => (
                 <kbd key={index}>{key}</kbd>
               ))}
               <span>呼出</span>
@@ -2043,7 +2046,7 @@ export default function App() {
                       accept=".md,.txt,.docx"
                       onChange={addAttachment}
                     />
-                    <span className="keyboard-hint">Ctrl + Enter 发送</span>
+                    <span className="keyboard-hint">{isMac ? '⌘' : 'Ctrl'} + Enter 发送</span>
                   </div>
                   <span className="input-count">{input.length} 字</span>
                 </div>
@@ -2368,7 +2371,7 @@ function ActivationPage(props: {
           </div>
           <div>
             <strong>文案工作台</strong>
-            <span>V1.2 · Windows 本地版</span>
+            <span>V1.2 · {desktopName} 本地版</span>
           </div>
         </div>
         <div className="activation-copy">
@@ -2396,7 +2399,7 @@ function ActivationPage(props: {
             </span>
           </div>
         </div>
-        <span className="activation-build">Windows 桌面端 · V1.1</span>
+        <span className="activation-build">{desktopName} 桌面端 · V1.2</span>
       </div>
       <div className="activation-main">
         <div className="activation-card">
@@ -3409,8 +3412,8 @@ function SettingsDialog({
               <>
                 <label className="setting-toggle">
                   <span>
-                    <strong>关闭窗口时最小化到托盘</strong>
-                    <small>通过托盘菜单继续使用</small>
+                    <strong>{isMac ? '关闭窗口时保留在菜单栏' : '关闭窗口时最小化到托盘'}</strong>
+                    <small>{isMac ? '从菜单栏或程序坞重新打开，按 ⌘Q 退出' : '通过托盘菜单继续使用'}</small>
                   </span>
                   <input
                     type="checkbox"
@@ -3422,7 +3425,7 @@ function SettingsDialog({
                 </label>
                 <label className="setting-toggle">
                   <span>
-                    <strong>登录 Windows 时启动</strong>
+                    <strong>登录 {desktopName} 时启动</strong>
                     <small>在桌面客户端生效</small>
                   </span>
                   <input
@@ -3435,9 +3438,9 @@ function SettingsDialog({
                 </label>
                 <label className="field-label">全局快捷键</label>
                 <input
-                  value={settings.globalShortcut}
+                  value={displayShortcut(settings.globalShortcut, isMac)}
                   onChange={(e) => update({ globalShortcut: e.target.value })}
-                  placeholder="Alt+Shift+W"
+                  placeholder={displayShortcut('Alt+Shift+W', isMac)}
                 />
               </>
             )}

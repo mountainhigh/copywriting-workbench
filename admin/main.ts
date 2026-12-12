@@ -1,3 +1,4 @@
+import { installMacMenu } from '../electron/mac';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -60,12 +61,18 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  const showAdmin = () => {
+    if (!window || window.isDestroyed()) return;
+    if (process.platform === 'darwin') app.show();
+    window.show();
     if (window?.isMinimized()) window.restore();
-    window?.focus();
-  });
+    window.focus();
+  };
+  app.on('second-instance', showAdmin);
+  app.on('activate', showAdmin);
   void app.whenReady().then(() => {
-    Menu.setApplicationMenu(null);
+    if (process.platform === 'darwin') installMacMenu();
+    else Menu.setApplicationMenu(null);
     directory = defaultDirectory();
     try {
       const stored = JSON.parse(readFileSync(settingsPath(), 'utf8'));

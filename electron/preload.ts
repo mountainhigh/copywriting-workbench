@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { DesktopAPI } from '../src/types/desktop';
 
 const api: DesktopAPI = {
+  isMac: process.platform === 'darwin',
   creativeTask: (req) => ipcRenderer.invoke('creative:task', req),
   setWorkspace: (mode) => ipcRenderer.invoke('creative:scope', mode),
   searchStatus: () => ipcRenderer.invoke('search:status'),

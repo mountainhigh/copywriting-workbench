@@ -1,3 +1,6 @@
+import { installMacMenu } from './mac';
+import { deviceFromOutput } from './device';
+import { normalizeShortcut } from '../src/core/shortcut';
 import { creativeService } from './creative';
 import { checkedKb, publicGuard, reader, strategies } from './context';
 import { digest, review } from './review';
@@ -45,6 +48,7 @@ import type {
   SettingsUpdate,
 } from '../src/types/desktop';
 
+const isMac = process.platform === 'darwin';
 const execFileAsync = promisify(execFile);
 const MAX_DOC_BYTES = 4 * 1024 * 1024;
 const DEFAULT_SETTINGS: SettingsUpdate = {
@@ -321,24 +325,20 @@ async function deviceCode(): Promise<string> {
         ],
         { windowsHide: true },
       );
-      raw = stdout.match(/MachineGuid\s+REG_SZ\s+([^\s]+)/i)?.[1] ?? '';
+      raw = stdout;
     } else if (process.platform === 'darwin') {
       const { stdout } = await execFileAsync('/usr/sbin/ioreg', [
         '-rd1',
         '-c',
         'IOPlatformExpertDevice',
       ]);
-      raw = stdout.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1] ?? '';
+      raw = stdout;
     } else throw new Error('当前系统暂不支持离线授权');
   } catch (e) {
     if ((e as Error).message.includes('暂不支持')) throw e;
     throw new Error('无法读取设备标识，请检查系统权限后重试');
   }
-  if (!raw.trim()) throw new Error('系统未返回有效设备标识，无法生成设备码');
-  return createHash('sha256')
-    .update(`${PRODUCT}:${raw.trim().toLowerCase()}`)
-    .digest('hex')
-    .slice(0, 32);
+  return deviceFromOutput(process.platform, raw, PRODUCT);
 }
 async function verifyCode(code: string): Promise<LicenseStatus> {
   try {
@@ -469,6 +469,14 @@ function publicSettings(): ModelSettings {
         : null,
   };
 }
+function showWorkbench() {
+  if (!win || win.isDestroyed()) return;
+  if (isMac) app.show();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
 function setShortcut(
   shortcut: string,
   previous = publicSettings().globalShortcut,
@@ -478,10 +486,7 @@ function setShortcut(
     !globalShortcut.register(shortcut, () => {
       if (!win) return;
       if (win.isVisible() && win.isFocused()) win.hide();
-      else {
-        win.show();
-        win.focus();
-      }
+      else showWorkbench();
     })
   )
     throw new Error('快捷键不可用，请换一个组合键');
@@ -551,16 +556,7 @@ function registerIpc() {
         .trim()
         .slice(0, 120);
       if (!modelName || modelName.length > 120) throw new Error('模型名称无效');
-      const shortcut = String(input.globalShortcut ?? 'Alt+Shift+W').slice(
-        0,
-        80,
-      );
-      if (
-        !/^(Alt|Control|CommandOrControl|Super|Shift)(\+(Alt|Control|CommandOrControl|Super|Shift))*\+[A-Z0-9]$/.test(
-          shortcut,
-        )
-      )
-        throw new Error('快捷键格式无效');
+      const shortcut = normalizeShortcut(String(input.globalShortcut ?? 'Alt+Shift+W'), isMac);
       if (
         input.apiKey !== undefined &&
         (typeof input.apiKey !== 'string' || input.apiKey.length > 4096)
@@ -1262,22 +1258,18 @@ function createWindow() {
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'logo.png'));
   if (icon.isEmpty()) return;
-  tray = new Tray(icon);
+  tray = new Tray(isMac ? icon.resize({ width: 18, height: 18 }) : icon);
   tray.setToolTip('个人/企业文案工作台');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       {
         label: '显示工作台',
-        click: () => {
-          win?.show();
-          win?.focus();
-        },
+        click: showWorkbench,
       },
       {
         label: '新建灵感速记',
         click: () => {
-          win?.show();
-          win?.focus();
+          showWorkbench();
           win?.webContents.send('inspiration:new');
         },
       },
@@ -1291,10 +1283,7 @@ function createTray() {
       },
     ]),
   );
-  tray.on('double-click', () => {
-    win?.show();
-    win?.focus();
-  });
+  tray.on('double-click', showWorkbench);
 }
 const userDataArgIndex = process.argv.findIndex(
   (arg) => arg === '--user-data-dir',
@@ -1310,12 +1299,9 @@ if (userDataArg?.trim())
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
-  app.on('second-instance', () => {
-    if (win) {
-      win.show();
-      win.focus();
-    }
-  });
+  app.on('second-instance', showWorkbench);
+  // Cmd+Q and Quit from the Dock must bypass the close-to-tray handler.
+  app.on('before-quit', () => { quitting = true; });
   app.whenReady().then(async () => {
     try {
       await loadState();
@@ -1327,6 +1313,7 @@ else {
       app.quit();
       return;
     }
+    if (isMac) installMacMenu();
     registerIpc();
     createWindow();
     createTray();
@@ -1352,8 +1339,5 @@ else {
     globalShortcut.unregisterAll();
     for (const c of activeRequests.values()) c.abort();
   });
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    else win?.show();
-  });
+  app.on('activate', showWorkbench);
 }

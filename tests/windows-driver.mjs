@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, platform } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export async function waitUntil(action, label, timeout = 20_000) {
@@ -102,6 +102,10 @@ export async function launch(executable, dataPath, extraArgs = []) {
     '--user-data-dir=' + dataPath], { stdio: 'ignore' });
   let browserPid;
   const stop = () => {
+    if (platform() !== 'win32') {
+      if (process.exitCode === null) process.kill();
+      return;
+    }
     if (browserPid && browserPid !== process.pid) {
       spawnSync('taskkill.exe', ['/T', '/F', '/PID', String(browserPid)], { stdio: 'ignore', windowsHide: true });
     }
@@ -118,7 +122,7 @@ export async function launch(executable, dataPath, extraArgs = []) {
       socket.addEventListener('open', resolve, { once: true });
       socket.addEventListener('error', reject, { once: true });
     });
-    const netstat = spawnSync('netstat.exe', ['-a', '-n', '-o', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true }).stdout ?? '';
+    const netstat = platform() !== 'win32' ? '' : spawnSync('netstat.exe', ['-a', '-n', '-o', '-p', 'TCP'], { encoding: 'utf8', windowsHide: true }).stdout ?? '';
     browserPid = Number(netstat.split(/\r?\n/).map(line => line.trim().split(/\s+/)).find(fields =>
       fields[0] === 'TCP' && fields[1]?.endsWith(':' + port) && fields[2] === '0.0.0.0:0'
     )?.at(-1));

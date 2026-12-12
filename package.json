@@ -16,7 +16,8 @@
     "build": "npm run typecheck && npm run build:web",
     "build:desktop": "node scripts/desktop-build.mjs",
     "build:win": "node scripts/package.mjs win",
-    "build:mac": "node scripts/package.mjs mac"
+    "build:mac": "node scripts/package.mjs mac",
+    "test:mac": "node tests/mac-native.mjs"
   },
   "dependencies": {
     "dexie": "^4.0.8",

@@ -53,6 +53,7 @@ export interface CreativeAPI {
   openSource(url: string): Promise<void>;
 }
 export interface DesktopAPI extends CreativeAPI {
+  readonly isMac?: boolean;
   getLicenseStatus(): Promise<LicenseStatus>;
   getDeviceCode(): Promise<string>;
   activate(code: string): Promise<LicenseStatus>;

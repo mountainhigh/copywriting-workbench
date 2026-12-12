@@ -14,3 +14,8 @@ issued.jsonl
 *.p12
 *.pfx
 *.key
+
+.DS_Store
+*.mobileprovision
+*.provisionprofile
+*.p8
