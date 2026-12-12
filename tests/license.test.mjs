@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { initKeys, issueLicense, listIssued, recordsToCsv } from '../tools/license-admin/signing.mjs';
+import { verifyLicense } from '../starter-core/license/verify.mjs';
+
+const device = '00112233445566778899aabbccddeeff';
+
+test('Ed25519 授权、旧 CLI 契约、设备匹配、篡改和到期', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cw-license-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const pub = readFileSync(initKeys(directory));
+  const priv = readFileSync(join(directory, 'private.pem'));
+  assert.throws(() => initKeys(directory), /已存在/);
+  const permanent = issueLicense(directory, device.toUpperCase(), 'permanent', '永久用户');
+  const timed = issueLicense(directory, device, '2', '=1+1');
+  assert.equal(permanent.expiresAt, null);
+  assert.equal(timed.expiresAt - timed.issuedAt, 172800000);
+  assert.equal(verifyLicense(permanent.code, device, pub).ok, true);
+  assert.equal(verifyLicense(timed.code, device, pub, timed.expiresAt - 1).ok, true);
+  assert.equal(verifyLicense(timed.code, device, pub, timed.expiresAt).reason, '授权已到期');
+  assert.equal(verifyLicense(timed.code, 'a'.repeat(32), pub).reason, '设备不匹配');
+  assert.equal(verifyLicense(timed.code.replace(/^CW1\../, 'CW1.X'), device, pub).ok, false);
+  const wrong = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
+  assert.equal(verifyLicense(timed.code, device, wrong).reason, '签名无效');
+  assert.equal(verifyLicense('', device, pub).ok, false);
+  const rawPayload = Buffer.from(JSON.stringify({ ...timed, note: undefined, code: undefined }, null, 2));
+  const crafted = `CW1.${rawPayload.toString('base64url')}.${sign(null, rawPayload, priv).toString('base64url')}`;
+  assert.equal(verifyLicense(crafted, device, pub).ok, true, '校验原始签名字节');
+  assert.throws(() => issueLicense(directory, device, '0'), /1–3650/);
+  assert.throws(() => issueLicense(directory, 'unknown', '2'), /设备码/);
+  assert.deepEqual(listIssued(directory).map(record => record.id), [timed.id, permanent.id]);
+  const csv = recordsToCsv(listIssued(directory));
+  assert.match(csv, /"客户备注"/);
+  assert.match(csv, /"'=1\+1"/);
+  assert.equal(csv.includes(timed.code), false);
+});

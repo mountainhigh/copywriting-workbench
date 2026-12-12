@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个人/企业文案工作台 V1.0 · 高保真交互原型预览</title>
+  <style>
+    :root {
+      --navy: #1B365D;
+      --navy-dark: #102442;
+      --blue: #2B6CB0;
+      --blue-light: #EBF4FF;
+      --amber: #D97706;
+      --amber-bg: #FFFBEB;
+      --green: #047857;
+      --green-bg: #ECFDF5;
+      --red: #B91C1C;
+      --red-bg: #FEF2F2;
+      --bg: #F1F5F9;
+      --surface: #FFFFFF;
+      --border: #E2E8F0;
+      --text: #0F172A;
+      --muted: #64748B;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    /* Top Bar */
+    .topbar {
+      height: 52px;
+      background: var(--navy);
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 18px;
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .brand-badge {
+      background: rgba(255,255,255,0.15);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-weight: 500;
+    }
+    .mode-switch {
+      display: flex;
+      background: rgba(0,0,0,0.25);
+      padding: 3px;
+      border-radius: 8px;
+      gap: 4px;
+      align-items: center;
+    }
+    .mode-btn {
+      border: none;
+      background: transparent;
+      color: #CBD5E1;
+      padding: 5px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      transition: all 0.15s;
+    }
+    .mode-btn.active { background: #fff; color: var(--navy); }
+    .firewall-pill {
+      background: #065F46;
+      color: #A7F3D0;
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 600;
+    }
+    .top-right { display: flex; align-items: center; gap: 12px; }
+    .shortcut-tag {
+      background: rgba(255,255,255,0.12);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 3px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      color: #E2E8F0;
+    }
+    .license-pill {
+      background: linear-gradient(135deg, #D97706, #B45309);
+      color: #fff;
+      padding: 5px 12px;
+      border-radius: 99px;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+      border: none;
+    }
+
+    /* Main Shell */
+    .shell { display: flex; flex: 1; overflow: hidden; }
+    .nav-rail {
+      width: 64px;
+      background: var(--navy-dark);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px 0;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .nav-item {
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      border: none;
+      background: transparent;
+      color: #94A3B8;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      font-size: 10px;
+      transition: all 0.15s;
+    }
+    .nav-item:hover { background: rgba(255,255,255,0.08); color: #fff; }
+    .nav-item.active { background: var(--blue); color: #fff; font-weight: 600; }
+    .nav-icon { font-size: 16px; }
+
+    /* Left Sidebar */
+    .left-col {
+      width: 270px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px;
+      gap: 14px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+    .kb-card {
+      border: 1px solid #BFDBFE;
+      background: #F8FAFC;
+      border-radius: var(--radius);
+      padding: 12px;
+    }
+    .kb-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .kb-title { font-weight: 700; color: var(--navy); font-size: 13px; }
+    .kb-tag {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 600;
+    }
+    .kb-dna-list { list-style: none; font-size: 11.5px; color: #334155; display: flex; flex-direction: column; gap: 5px; }
+    .kb-dna-list li strong { color: var(--navy); }
+    .firewall-box {
+      margin-top: 8px;
+      background: var(--green-bg);
+      border: 1px solid #A7F3D0;
+      color: var(--green);
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+    }
+    .btn-outline {
+      width: 100%;
+      margin-top: 8px;
+      padding: 6px;
+      border: 1px dashed #94A3B8;
+      background: #fff;
+      border-radius: 6px;
+      color: var(--blue);
+      font-weight: 600;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .sec-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .session-list { display: flex; flex-direction: column; gap: 6px; }
+    .session-item {
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      background: #F8FAFC;
+    }
+    .session-item.active { background: var(--blue-light); border-color: #93C5FD; }
+    .session-item .s-title { font-weight: 600; font-size: 12px; color: var(--text); margin-bottom: 3px; }
+    .session-item .s-meta { font-size: 10.5px; color: var(--muted); display: flex; justify-content: space-between; }
+
+    /* Center Column */
+    .center-col {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: #F8FAFC;
+      border-right: 1px solid var(--border);
+      min-width: 380px;
+    }
+    .platform-tabs {
+      padding: 10px 16px;
+      background: #fff;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .ptab {
+      padding: 6px 12px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #475569;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ptab.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .chat-area {
+      flex: 1;
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .msg { max-width: 88%; padding: 12px 14px; border-radius: 12px; line-height: 1.55; font-size: 12.5px; }
+    .msg.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 3px; }
+    .msg.ai { align-self: flex-start; background: #fff; border: 1px solid var(--border); color: var(--text); border-bottom-left-radius: 3px; }
+    .input-box {
+      padding: 12px 16px;
+      background: #fff;
+      border-top: 1px solid var(--border);
+    }
+    .input-box textarea {
+      width: 100%;
+      height: 68px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      font-family: inherit;
+      font-size: 12.5px;
+      resize: none;
+      outline: none;
+    }
+    .input-box textarea:focus { border-color: var(--blue); }
+    .input-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+    .btn-primary {
+      background: var(--blue);
+      color: #fff;
+      border: none;
+      padding: 7px 16px;
+      border-radius: 7px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    /* Right Column: Structured Output Cards */
+    .right-col {
+      width: 430px;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .right-hdr {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 700;
+      color: var(--navy);
+    }
+    .cards-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #F8FAFC;
+    }
+    .out-card {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+    }
+    .out-card.highlight { border-left: 4px solid var(--amber); background: var(--amber-bg); }
+    .out-card.video-clean { border-left: 4px solid var(--green); background: #F0FDF4; }
+    .card-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .card-badge { font-weight: 700; font-size: 12px; color: var(--navy); }
+    .copy-btn {
+      border: 1px solid #CBD5E1;
+      background: #fff;
+      color: var(--navy);
+      padding: 3px 9px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: var(--blue-light); border-color: var(--blue); }
+    .card-body { font-size: 12px; line-height: 1.6; color: #1E293B; white-space: pre-line; }
+    .refine-bar {
+      padding: 10px 14px;
+      border-top: 1px solid var(--border);
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .refine-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip {
+      border: 1px solid var(--border);
+      background: #F8FAFC;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 11px;
+      cursor: pointer;
+      color: #334155;
+      font-weight: 600;
+    }
+    .chip:hover { border-color: var(--blue); color: var(--blue); }
+    .save-row { display: flex; gap: 8px; }
+    .btn-save-asset {
+      flex: 1;
+      background: var(--navy);
+      color: #fff;
+      border: none;
+      padding: 8px;
+      border-radius: 7px;
+      font-weight: 700;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn-pref {
+      border: 1px solid var(--navy);
+      background: #fff;
+      color: var(--navy);
+      padding: 8px 10px;
+      border-radius: 7px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 11.5px;
+    }
+    /* Secondary Views */
+    .hidden { display: none !important; }
+    .full-view { flex: 1; padding: 20px; overflow-y: auto; background: #F8FAFC; }
+    .grid-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; }
+  </style>
+</head>
+<body>
+
+  <!-- TOP BAR -->
+  <div class="topbar">
+    <div class="brand">
+      <span>⚡ 个人/企业文案工作台</span>
+      <span class="brand-badge">V1.1 交互原型</span>
+    </div>
+
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div class="mode-switch">
+        <button class="mode-btn" id="btnPersonal" onclick="switchMode('PERSONAL')">👤 个人 IP 模式</button>
+        <button class="mode-btn active" id="btnEnterprise" onclick="switchMode('ENTERPRISE')">🏢 企业官号模式</button>
+      </div>
+      <span class="firewall-pill" id="firewallBadge">🛡️ L1 对外素材模式（已屏蔽 L2 内部区）</span>
+    </div>
+
+    <div class="top-right">
+      <span class="shortcut-tag" title="系统托盘常驻，按快捷键随时呼出">⌨️ Alt+Shift+W 闪唤</span>
+      <button class="license-pill" onclick="alert('授权界面原型：正式客户端输入激活码，离线校验后进入工作台。')">软件授权</button>
+    </div>
+  </div>
+
+  <!-- MAIN SHELL -->
+  <div class="shell">
+    <!-- Left Icon Rail -->
+    <div class="nav-rail">
+      <button class="nav-item active" onclick="switchTab('studio', this)">
+        <span class="nav-icon">✍️</span><span>文案台</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('library', this)">
+        <span class="nav-icon">🗂️</span><span>文稿库</span>
+      </button>
+      <button class="nav-item" onclick="switchTab('skills', this)">
+        <span class="nav-icon">🧰</span><span>办公助手</span>
+      </button>
+    </div>
+
+    <!-- VIEW 1: STUDIO -->
+    <div id="view-studio" class="shell">
+      <!-- Left Sidebar -->
+      <div class="left-col">
+        <div class="kb-card">
+          <div class="kb-header">
+            <span class="kb-title" id="kbName">📘 企业知识库-初稿.md</span>
+            <span class="kb-tag" id="kbBadge" style="background:#DBEAFE;color:#1E40AF;">企业L1/L2</span>
+          </div>
+          <ul class="kb-dna-list" id="kbDnaList">
+            <li><strong>定位：</strong>广州本土企业级AI应用交付团队</li>
+            <li><strong>壁垒：</strong>先1-2周轻量试点跑通ROI，再系统集成</li>
+            <li><strong>调性：</strong>硬核专家派（务实克制、用工时对比）</li>
+            <li><strong>禁词：</strong>保底涨粉、包获客、绝对第一、客户全称</li>
+          </ul>
+          <div class="firewall-box" id="firewallDetail">
+            ✅ <strong>防火墙生效中</strong>：已物理隔离 L2 对内业务区（3.8万-6.5万报价区间、3.2万底价、40%预付款红线），绝不泄露至对外文案。
+          </div>
+          <button class="btn-outline" onclick="alert('支持拖拽或选择 .md / .txt / .docx 知识库文件，自动解析 5 项核心 DNA 与 L1/L2 隔离区间。')">+ 导入 / 切换本地知识库</button>
+        </div>
+
+        <div class="sec-label">
+          <span>历史创作会话（本地存储）</span>
+          <span style="color:var(--blue);cursor:pointer;">+ 新建</span>
+        </div>
+        <div class="session-list">
+          <div class="session-item active">
+            <div class="s-title">财税公司AI知识库诊断复盘</div>
+            <div class="s-meta"><span>✨ 三端联动 · 企业</span><span>刚刚</span></div>
+          </div>
+          <div class="session-item">
+            <div class="s-title">年底老客户ERP对账提效案例</div>
+            <div class="s-meta"><span>💬 朋友圈 · 企业</span><span>昨天</span></div>
+          </div>
+          <div class="session-item">
+            <div class="s-title">为什么90%的人把AI当高级百度</div>
+            <div class="s-meta"><span>🎬 视频号 · 个人</span><span>12-08</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center Chat & Input -->
+      <div class="center-col">
+        <div class="platform-tabs">
+          <button class="ptab active" onclick="selectPtab(this)">✨ 一键三端联动</button>
+          <button class="ptab" onclick="selectPtab(this)">💬 朋友圈 (3角度)</button>
+          <button class="ptab" onclick="selectPtab(this)">📄 公众号长文</button>
+          <button class="ptab" onclick="selectPtab(this)">🎬 视频号 (60s脚本)</button>
+        </div>
+
+        <div class="chat-area" id="chatArea">
+          <div class="msg user">
+            【虚构演示素材】今天下午我们帮一家45人的广州财税公司老板做诊断，他们最头疼国家政策更新太快、新人经常答错，而且极度担心把客户账目传到公网AI会泄密。其实企业落地AI根本不需要一上来花几十万买大系统，先把核心政策和历史问答沉淀成企业私有知识库，1-2周就能见效。<br>
+            需求：按【一键三端联动】生成朋友圈、公众号框架和60秒视频号口播脚本。
+          </div>
+          <div class="msg ai">
+            ✅ 已锁定<strong>企业官号模式</strong>（仅读取 L1 对外品宣区，已屏蔽内部报价与合同红线），严格遵循“硬核专家派”务实克制风格，为您生成<strong>朋友圈 + 公众号 + 60秒视频号</strong>三端成稿。<br><br>
+            👉 右侧栏已自动为您拆分为 <strong>4 张独立成稿卡片</strong>（含评论区神补刀与可直接导入视频号自动化流水线的纯净口播逐字稿），支持一键复制或存入文稿资产库。
+          </div>
+        </div>
+
+        <div class="input-box">
+          <textarea id="promptInput" placeholder="丢给我今天的1个工作切片、客户案例或零散想法... (Ctrl+Enter 发送)"></textarea>
+          <div class="input-actions">
+            <span style="font-size:11px;color:var(--muted);">🔒 所有知识库、对话与文稿 100% 存于本机</span>
+            <button class="btn-primary" onclick="simulateSend()">生成专属文案 ↵</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Output Cards -->
+      <div class="right-col">
+        <div class="right-hdr">
+          <span>📦 结构化成稿卡片（即选即发）</span>
+          <span style="font-size:11px;color:var(--muted);font-weight:500;">4 张卡片</span>
+        </div>
+
+        <div class="cards-scroll" id="cardsScroll">
+          <!-- Card 1: Moments -->
+          <div class="out-card">
+            <div class="card-top">
+              <span class="card-badge">💬 朋友圈主文（专业洞察版 · 186字）</span>
+              <button class="copy-btn" onclick="copyCard(this)">一键复制</button>
+            </div>
+            <div class="card-body">【虚构示例】今天下午给广州一家45人财税机构做AI落地诊断，老板的焦虑很有代表性：
+1. 财税政策更新快，新人翻半天资料还容易答错；
+2. 客户账目敏感，绝不敢随便传公网AI。
+
+其实企业上AI，根本不用一上来花几十万买大系统。我们建议他们先走1-2周轻量试点：把核心政策与历史问答沉淀进企业私有知识库，新人查询耗时直接从30分钟压到2分钟。
+
+先把局部痛点跑出真实ROI，再谈系统集成，这才是企业AI落地的务实路径。</div>
+          </div>
+
+          <!-- Card 2: Comment Hook -->
+          <div class="out-card highlight">
+            <div class="card-top">
+              <span class="card-badge" style="color:#92400E;">🎯 朋友圈评论区神补刀（发圈后1分钟补）</span>
+              <button class="copy-btn" onclick="copyCard(this)">复制补刀</button>
+            </div>
+            <div class="card-body">补充一句：很多同行老板问“怎么判断自己公司哪个环节最适合做轻量试点”，我们整理了一份《企业AI降本增效自测清单》，有需要的朋友评论区留言或私信我，发你一份参考~</div>
+          </div>
+
+          <!-- Card 3: WeChat Article -->
+          <div class="out-card">
+            <div class="card-top">
+              <span class="card-badge">📄 公众号标题与核心大纲</span>
+              <button class="copy-btn" onclick="copyCard(this)">复制框架</button>
+            </div>
+            <div class="card-body">【备选标题】
+① 虚构示例：45人财税公司：不花几十万买大系统，如何用AI把新人答疑从30分钟压到2分钟？
+② 企业落地AI最大的误区：一上来就想建大而全的平台
+③ 数据不敢上公网、员工又不会用？看成长型企业如何用“轻量试点”破局
+
+【核心金句】
+真正靠谱的企业AI落地，不是买最贵的模型，而是把老员工脑子里的隐性经验，封装成新人一键可查的私有知识资产。</div>
+          </div>
+
+          <!-- Card 4: Video Clean Script -->
+          <div class="out-card video-clean">
+            <div class="card-top">
+              <span class="card-badge" style="color:#065F46;">🎬 视频号纯净口播逐字稿（238字 · 约58秒）</span>
+              <button class="copy-btn" onclick="copyCard(this)">复制纯口播稿</button>
+            </div>
+            <div class="card-body">很多企业老板一提上AI就头疼，要么担心几十万打水漂，要么怕客户数据传公网泄密。【虚构示例】今天下午我们刚给广州一家45人的财税机构做完诊断，他们最痛的就是政策更新快、新人老答错。其实破局特别简单，千万别一上来搞大系统，先花一两周做个轻量试点，把核心政策和标准问答装进企业私有知识库。原本新人查一条政策要翻半小时，现在两分钟精准出结果，需经过授权和安全评估。记住，企业上AI，先用小切口跑出真实工时节省，再谈全面升级。关注我，带你用第一性原理做真落地的企业AI。</div>
+          </div>
+        </div>
+
+        <div class="refine-bar">
+          <div class="refine-chips">
+            <button class="chip" onclick="quickRefine('去 AI 味')">🪄 去 AI 味</button>
+            <button class="chip" onclick="quickRefine('更口语')">🗣️ 更口语</button>
+            <button class="chip" onclick="quickRefine('更犀利')">⚡ 更犀利</button>
+            <button class="chip" onclick="quickRefine('精简 30%')">✂️ 精简 30%</button>
+          </div>
+          <div class="save-row">
+            <button class="btn-pref" onclick="alert('已将本次改稿偏好追加写入本地知识库《表达风格与禁忌》区！')">📌 记为长期偏好</button>
+            <button class="btn-save-asset" onclick="saveAsset()">💾 存入历史文稿资产库</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- VIEW 2: DRAFTS ASSET LIBRARY -->
+    <div id="view-library" class="full-view hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div>
+          <h2 style="color:var(--navy);font-size:18px;">🗂️ 历史文稿资产库（与聊天记录物理分离）</h2>
+          <p style="color:var(--muted);font-size:12px;margin-top:4px;">所有满意成稿本地持久化归档，支持按平台筛选、就地润色、状态标记及一键导出 Markdown / Word</p>
+        </div>
+        <button class="btn-primary" onclick="alert('已将选中文稿导出为 .docx 文件！')">⬇️ 批量导出 Word</button>
+      </div>
+      <div class="grid-cards" id="assetGrid">
+        <div class="out-card">
+          <div class="card-top">
+            <span class="card-badge">💬 朋友圈 · 企业官号</span>
+            <span style="font-size:11px;color:var(--green);font-weight:600;">⭐ 已星标 · 待发布</span>
+          </div>
+          <div style="font-weight:700;margin-bottom:6px;">45人财税机构AI知识库轻量试点复盘</div>
+          <div class="card-body" style="color:var(--muted);font-size:11.5px;">【虚构示例】今天下午给广州一家45人财税机构做AI落地诊断，老板的焦虑很有代表性：1. 财税政策更新快...（共 186 字 + 评论区补刀）</div>
+        </div>
+        <div class="out-card">
+          <div class="card-top">
+            <span class="card-badge">🎬 视频号 · 企业官号</span>
+            <span style="font-size:11px;color:var(--blue);font-weight:600;">✅ 已发布 · 238字</span>
+          </div>
+          <div style="font-weight:700;margin-bottom:6px;">企业上AI千万别一上来花几十万买大系统</div>
+          <div class="card-body" style="color:var(--muted);font-size:11.5px;">很多企业老板一提上AI就头疼，要么担心几十万打水漂，要么怕客户数据传公网泄密...（含纯净口播稿）</div>
+        </div>
+        <div class="out-card">
+          <div class="card-top">
+            <span class="card-badge">📄 公众号 · 个人IP</span>
+            <span style="font-size:11px;color:var(--muted);">📝 待发布 · 1,040字</span>
+          </div>
+          <div style="font-weight:700;margin-bottom:6px;">用了一年AI，为什么90%的人还只把它当高级百度？</div>
+          <div class="card-body" style="color:var(--muted);font-size:11.5px;">每次写方案都要重新复制粘贴背景、反复调教半小时。真正的高手早就不跟AI聊天了...</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- VIEW 3: ENTERPRISE SKILLS HUB -->
+    <div id="view-skills" class="full-view hidden">
+      <h2 style="color:var(--navy);font-size:18px;">🧰 企业高效助手（内置 3 大企业级高频 Skill）</h2>
+      <p style="color:var(--muted);font-size:12px;margin-top:4px;">内嵌于同一桌面客户端，使用 Skill 2 与 Skill 3 时自动调用企业知识库 L2 内部风控与报价底线（严禁外泄）</p>
+      <div class="grid-cards">
+        <div class="out-card">
+          <div class="card-top"><span class="card-badge">📋 Skill 1：决策待办拆解官</span><span style="font-size:11px;color:var(--blue);">对内管理</span></div>
+          <div class="card-body">粘贴杂乱会议录音转写或长微信群聊，自动提炼：3行高管决策摘要 + 未决分歧预警 + 带【待核实缺口】标注的责任人/DDL待办表 + 群确认通知。</div>
+          <button class="btn-primary" style="margin-top:10px;width:100%;" onclick="alert('已进入【决策待办拆解官】工作区')">立即使用</button>
+        </div>
+        <div class="out-card">
+          <div class="card-top"><span class="card-badge">🛡️ Skill 2：商业避坑初审官</span><span style="font-size:11px;color:var(--red);">风控底线</span></div>
+          <div class="card-body">自动比对知识库 L2 合同风控底线（账期/验收/违约金/知识产权），30秒输出红/黄/绿三级风险矩阵与高情商谈判修改话术。</div>
+          <button class="btn-primary" style="margin-top:10px;width:100%;" onclick="alert('已进入【商业避坑初审官】工作区')">立即使用</button>
+        </div>
+        <div class="out-card">
+          <div class="card-top"><span class="card-badge">🎯 Skill 3：背调与提案参谋</span><span style="font-size:11px;color:var(--green);">对外成交</span></div>
+          <div class="card-body">输入客户背景与沟通记录，强制匹配知识库标杆案例与异议 FAQ，输出破冰切入点、一页纸商业提案大纲与 Top 3 异议应对话术。</div>
+          <button class="btn-primary" style="margin-top:10px;width:100%;" onclick="alert('已进入【背调与提案参谋】工作区')">立即使用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function switchMode(mode) {
+      const btnP = document.getElementById('btnPersonal');
+      const btnE = document.getElementById('btnEnterprise');
+      const fw = document.getElementById('firewallBadge');
+      const kbName = document.getElementById('kbName');
+      const kbBadge = document.getElementById('kbBadge');
+      const fwDetail = document.getElementById('firewallDetail');
+      const dnaList = document.getElementById('kbDnaList');
+
+      if (mode === 'PERSONAL') {
+        btnP.classList.add('active');
+        btnE.classList.remove('active');
+        fw.style.display = 'none';
+        kbName.textContent = '📗 个人创作知识库-初稿.md';
+        kbBadge.textContent = '个人IP';
+        kbBadge.style.background = '#FEF3C7';
+        kbBadge.style.color = '#92400E';
+        fwDetail.innerHTML = '👤 <strong>个人 IP 模式</strong>：采用第一人称“我”视角，已自动隐藏家庭隐私与未授权单位/客户全称。';
+        dnaList.innerHTML = `
+          <li><strong>定位：</strong>10年B2B产品与AI落地实战派</li>
+          <li><strong>差异：</strong>不谈概念大饼，只拆一线交付与效率方法</li>
+          <li><strong>口癖：</strong>短句为主、爱用前后工时对比、克制不吹牛</li>
+          <li><strong>禁词：</strong>躺赚、保底涨粉、综上所述、赋能生态闭环</li>`;
+      } else {
+        btnE.classList.add('active');
+        btnP.classList.remove('active');
+        fw.style.display = 'inline-flex';
+        kbName.textContent = '📘 企业知识库-初稿.md';
+        kbBadge.textContent = '企业L1/L2';
+        kbBadge.style.background = '#DBEAFE';
+        kbBadge.style.color = '#1E40AF';
+        fwDetail.innerHTML = '✅ <strong>防火墙生效中</strong>：已物理隔离 L2 对内业务区（3.8万-6.5万报价区间、3.2万底价、40%预付款红线），绝不泄露至对外文案。';
+        dnaList.innerHTML = `
+          <li><strong>定位：</strong>广州本土企业级AI应用交付团队</li>
+          <li><strong>壁垒：</strong>先1-2周轻量试点跑通ROI，再系统集成</li>
+          <li><strong>调性：</strong>硬核专家派（务实克制、用工时对比）</li>
+          <li><strong>禁词：</strong>保底涨粉、包获客、绝对第一、客户全称</li>`;
+      }
+    }
+
+    function switchTab(tab, el) {
+      document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('view-studio').classList.add('hidden');
+      document.getElementById('view-library').classList.add('hidden');
+      document.getElementById('view-skills').classList.add('hidden');
+      document.getElementById('view-' + tab).classList.remove('hidden');
+    }
+
+    function selectPtab(el) {
+      document.querySelectorAll('.ptab').forEach(t => t.classList.remove('active'));
+      el.classList.add('active');
+    }
+
+    function copyCard(btn) {
+      const text = btn.closest('.out-card').querySelector('.card-body').innerText;
+      navigator.clipboard?.writeText(text);
+      const old = btn.textContent;
+      btn.textContent = '已复制 ✓';
+      btn.style.background = '#DEF7EC';
+      setTimeout(() => { btn.textContent = old; btn.style.background = '#fff'; }, 1500);
+    }
+
+    function quickRefine(label) {
+      const chat = document.getElementById('chatArea');
+      chat.innerHTML += `<div class="msg user">请对当前成稿执行一键精修：【${label}】</div>`;
+      chat.innerHTML += `<div class="msg ai">✨ 已按【${label}】完成修订并刷新右侧成稿卡片！<br><span style="font-size:11px;color:#64748B;">提示：如果觉得这个方向很对味，可点击右下角“📌 记为长期偏好”沉淀进知识库。</span></div>`;
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    function simulateSend() {
+      const inp = document.getElementById('promptInput');
+      if (!inp.value.trim()) return;
+      const chat = document.getElementById('chatArea');
+      chat.innerHTML += `<div class="msg user">${inp.value.replace(/</g, '&lt;')}</div>`;
+      chat.innerHTML += `<div class="msg ai">⏳ 正在结合知识库 DNA 与 L1 防火墙规则流式生成三端专属文案...（在正式应用中将实时渲染并拆分右侧卡片）</div>`;
+      inp.value = '';
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    function saveAsset() {
+      alert('✅ 已将当前 4 张成稿卡片归档至【历史文稿资产库】（本地持久化存储），可随时在左侧“文稿库”筛选导出！');
+    }
+  </script>
+</body>
+</html>

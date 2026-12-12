@@ -1,0 +1,40 @@
+{
+  "name": "copywriting-workbench",
+  "version": "1.1.0",
+  "private": true,
+  "description": "个人/企业文案工作台",
+  "author": "Copywriting Workbench",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "npm run dev:electron",
+    "dev:web": "vite --host 127.0.0.1",
+    "dev:electron": "node scripts/dev.mjs client",
+    "dev:admin": "node scripts/dev.mjs admin",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "build:web": "vite build",
+    "build": "npm run typecheck && npm run build:web",
+    "build:desktop": "node scripts/desktop-build.mjs",
+    "build:win": "node scripts/package.mjs win",
+    "build:mac": "node scripts/package.mjs mac"
+  },
+  "dependencies": {
+    "dexie": "^4.0.8",
+    "lucide-react": "^0.454.0",
+    "mammoth": "^1.8.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "autoprefixer": "^10.4.20",
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.9"
+  }
+}

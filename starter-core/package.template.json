@@ -1,0 +1,51 @@
+{
+  "name": "ai-copywriting-workbench",
+  "version": "1.1.0",
+  "private": true,
+  "description": "个人/企业文案工作台桌面客户端 V1.0",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:web": "vite",
+    "dev:electron": "vite-plugin-electron",
+    "build:web": "tsc && vite build",
+    "build:win": "tsc && vite build && electron-builder --win portable zip",
+    "build:mac": "tsc && vite build && electron-builder --mac dmg zip"
+  },
+  "dependencies": {
+    "dexie": "^4.0.8",
+    "lucide-react": "^0.454.0",
+    "mammoth": "^1.8.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.3",
+    "autoprefixer": "^10.4.20",
+    "electron": "^32.2.0",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.14",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.9",
+    "vite-plugin-electron": "^0.28.8"
+  },
+  "build": {
+    "appId": "com.enterprise.ai.copywriting.workbench",
+    "productName": "个人企业文案工作台",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "win": {
+      "target": ["portable", "zip"]
+    },
+    "mac": {
+      "target": ["dmg", "zip"]
+    }
+  }
+}

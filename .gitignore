@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-electron/
+dist-admin/
+dist-admin-electron/
+release/
+.test-output/
+*.pem
+issued.jsonl
+*.log
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key

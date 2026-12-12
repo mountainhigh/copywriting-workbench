@@ -1,0 +1,1243 @@
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  safeStorage,
+  shell,
+  Tray,
+} from 'electron';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import path from 'node:path';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+// Vite bundles this shared ESM verifier into the CommonJS Electron main entry.
+// @ts-ignore The verifier is intentionally a standalone .mjs module.
+import { PRODUCT, verifyLicense } from '../starter-core/license/verify.mjs';
+import { parseKnowledgeBase } from '../src/core/kbParser';
+import {
+  buildEnterpriseSkillPrompt,
+  buildWorkbenchSystemPrompt,
+} from '../src/core/prompts';
+import { streamChatCompletion } from '../src/core/llmClient';
+import { DEFAULT_API_BASE_URL, DEFAULT_MODEL_NAME, REGISTER_KEY_URL, RECHARGE_CONSOLE_URL, EMPTY_GATEWAY_USAGE, maskApiKey, normalizeGatewayUsage, recordGatewayUsage } from '../src/core/config';
+import type { KnowledgeBaseRecord } from '../src/types/workbench';
+import type {
+  GenerateRequest,
+  LicenseStatus,
+  ModelSettings,
+  ScopedSession,
+  SessionScope,
+  SettingsUpdate,
+} from '../src/types/desktop';
+
+const execFileAsync = promisify(execFile);
+const MAX_DOC_BYTES = 4 * 1024 * 1024;
+const DEFAULT_SETTINGS: SettingsUpdate = {
+  apiBaseUrl: DEFAULT_API_BASE_URL,
+  modelName: DEFAULT_MODEL_NAME,
+  apiKey: '',
+  globalShortcut: 'Alt+Shift+W',
+  minimizeToTray: true,
+  launchAtLogin: false,
+};
+let win: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+let licenseTimer: ReturnType<typeof setTimeout> | undefined;
+const activeRequests = new Map<string, AbortController>();
+const lockedSessions = new Set<string>();
+const reviewedDocumentPreviews = new Map<string, number>();
+type State = {
+  settings?: Omit<SettingsUpdate, 'apiKey'>;
+  encryptedKey?: string;
+  keyEndpoint?: string;
+  knowledge: Record<string, KnowledgeBaseRecord>;
+  sessions: Record<string, ScopedSession>;
+  history: Record<
+    string,
+    Array<{ role: 'user' | 'assistant'; content: string }>
+  >;
+  historyEndpoint?: Record<string, string>;
+  gatewayUsage?: import('../src/core/config').GatewayUsageSummary;
+};
+let state: State = {
+  knowledge: {},
+  sessions: {},
+  history: {},
+  historyEndpoint: {},
+};
+let decryptedApiKey = '';
+let keyUnlockPromise: Promise<void> | undefined;
+let settingsSaveBusy = false;
+let persistenceQueue: Promise<void> = Promise.resolve();
+const dataFile = () =>
+  path.join(app.getPath('userData'), 'workbench-private.json');
+const licenseFile = () => path.join(app.getPath('userData'), 'license.json');
+const atomicJson = async (file: string, data: unknown) => {
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const handle = await fs.open(temp, 'wx', 0o600);
+  try {
+    await handle.writeFile(JSON.stringify(data));
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true });
+    throw error;
+  }
+};
+async function loadState() {
+  try {
+    const raw = JSON.parse(await fs.readFile(dataFile(), 'utf8'));
+    const rawSettings = raw?.settings ?? {};
+    const settings: State['settings'] = {
+      apiBaseUrl:
+        safeBaseUrl(rawSettings.apiBaseUrl) ?? DEFAULT_SETTINGS.apiBaseUrl,
+      modelName:
+        typeof rawSettings.modelName === 'string'
+          ? rawSettings.modelName.slice(0, 120)
+          : DEFAULT_SETTINGS.modelName,
+      globalShortcut:
+        typeof rawSettings.globalShortcut === 'string'
+          ? rawSettings.globalShortcut.slice(0, 80)
+          : DEFAULT_SETTINGS.globalShortcut,
+      minimizeToTray: rawSettings.minimizeToTray !== false,
+      launchAtLogin: Boolean(rawSettings.launchAtLogin),
+    };
+    state = {
+      settings,
+      encryptedKey:
+        typeof raw.encryptedKey === 'string' ? raw.encryptedKey : undefined,
+      keyEndpoint:
+        typeof raw.keyEndpoint === 'string' ? raw.keyEndpoint : undefined,
+      knowledge: sanitizeKnowledge(raw.knowledge),
+      sessions: sanitizeSessions(raw.sessions),
+      history: sanitizeHistory(raw.history),
+      historyEndpoint: sanitizeHistoryEndpoints(raw.historyEndpoint),
+      gatewayUsage: normalizeGatewayUsage(raw.gatewayUsage),
+    };
+  } catch {
+    /* first run or invalid local state; never migrate plaintext secrets */
+  }
+  void unlockApiKey();
+}
+async function unlockApiKey(): Promise<void> {
+  if (!state.encryptedKey || decryptedApiKey) return;
+  if (keyUnlockPromise) return keyUnlockPromise;
+  const ciphertext = state.encryptedKey;
+  const endpoint = state.keyEndpoint;
+  keyUnlockPromise = (async () => {
+    try {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
+      let decrypted = await safeStorage.decryptStringAsync(
+        Buffer.from(ciphertext, 'base64')
+      );
+      let storedCiphertext = ciphertext;
+      if (decrypted.shouldReEncrypt) {
+        decrypted = await safeStorage.decryptStringAsync(
+          Buffer.from(ciphertext, 'base64')
+        );
+        const newCiphertext = (
+          await safeStorage.encryptStringAsync(decrypted.result)
+        ).toString('base64');
+        if (state.encryptedKey === ciphertext) {
+          state.encryptedKey = newCiphertext;
+          try {
+            await persistState();
+          } catch (error) {
+            if (state.encryptedKey === newCiphertext)
+              state.encryptedKey = ciphertext;
+            throw error;
+          }
+          storedCiphertext = newCiphertext;
+        }
+      }
+      if (
+        state.encryptedKey === storedCiphertext &&
+        state.keyEndpoint === endpoint
+      )
+        decryptedApiKey = decrypted.result;
+    } catch {
+      // Temporary OS key-store failures must never erase or overwrite the ciphertext.
+      decryptedApiKey = '';
+    }
+  })().finally(() => {
+    keyUnlockPromise = undefined;
+  });
+  return keyUnlockPromise;
+}
+async function persistState(source: State = state) {
+  const write = persistenceQueue.then(() =>
+    atomicJson(dataFile(), JSON.parse(JSON.stringify(source)))
+  );
+  persistenceQueue = write.catch(() => undefined);
+  return write;
+}
+function safeBaseUrl(value: unknown) {
+  try {
+    return typeof value === 'string' ? normalizeBaseUrl(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function sanitizeKnowledge(input: any): Record<string, KnowledgeBaseRecord> {
+  const result: Record<string, KnowledgeBaseRecord> = {};
+  if (!input || typeof input !== 'object') return result;
+  for (const [id, v] of Object.entries(input) as Array<[string, any]>) {
+    if (
+      !v ||
+      typeof v !== 'object' ||
+      !['PERSONAL', 'ENTERPRISE'].includes(v.entityType) ||
+      typeof v.name !== 'string' ||
+      typeof v.fileName !== 'string' ||
+      typeof v.rawContent !== 'string' ||
+      typeof v.l1PublicContent !== 'string' ||
+      typeof v.l2InternalContent !== 'string' ||
+      !v.dna ||
+      ![
+        'identity',
+        'coreAdvantage',
+        'targetAudience',
+        'toneAndStyle',
+        'forbiddenRules',
+      ].every((k) => typeof v.dna[k] === 'string')
+    )
+      continue;
+    result[id] = {
+      id,
+      name: v.name.slice(0, 300),
+      fileName: v.fileName.slice(0, 300),
+      entityType: v.entityType,
+      rawContent: v.rawContent.slice(0, MAX_DOC_BYTES),
+      l1PublicContent: v.l1PublicContent.slice(0, MAX_DOC_BYTES),
+      l2InternalContent: v.l2InternalContent.slice(0, MAX_DOC_BYTES),
+      blockedCharCount: Number.isSafeInteger(v.blockedCharCount)
+        ? v.blockedCharCount
+        : 0,
+      dna: {
+        identity: v.dna.identity,
+        coreAdvantage: v.dna.coreAdvantage,
+        targetAudience: v.dna.targetAudience,
+        toneAndStyle: v.dna.toneAndStyle,
+        forbiddenRules: v.dna.forbiddenRules,
+      },
+      isActive: Boolean(v.isActive),
+      updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0,
+      reviewed: v.reviewed === true,
+    };
+  }
+  return result;
+}
+function sanitizeSessions(input: any): Record<string, ScopedSession> {
+  const result: Record<string, ScopedSession> = {};
+  if (!input || typeof input !== 'object') return result;
+  for (const [id, v] of Object.entries(input) as Array<[string, any]>) {
+    if (
+      !v ||
+      !['PERSONAL', 'ENTERPRISE'].includes(v.entityMode) ||
+      !['ALL_IN_ONE', 'MOMENTS', 'ARTICLE', 'VIDEO'].includes(v.platformMode) ||
+      !['public', 'internal'].includes(v.purpose)
+    )
+      continue;
+    if (
+      v.purpose === 'internal' &&
+      !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(
+        v.skill
+      )
+    )
+      continue;
+    result[id] = {
+      id,
+      title: typeof v.title === 'string' ? v.title.slice(0, 200) : '新会话',
+      entityMode: v.entityMode,
+      platformMode: v.platformMode,
+      kbId: typeof v.kbId === 'string' ? v.kbId : undefined,
+      updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0,
+      purpose: v.purpose,
+      skill: v.skill,
+    };
+  }
+  return result;
+}
+function sanitizeHistory(input: any): State['history'] {
+  const result: State['history'] = {};
+  if (!input || typeof input !== 'object') return result;
+  for (const [id, items] of Object.entries(input) as Array<[string, any]>)
+    if (Array.isArray(items))
+      result[id] = items
+        .filter(
+          (v) =>
+            v &&
+            ['user', 'assistant'].includes(v.role) &&
+            typeof v.content === 'string'
+        )
+        .slice(-24)
+        .map((v) => ({ role: v.role, content: v.content.slice(0, 60000) }));
+  return result;
+}
+function sanitizeHistoryEndpoints(input: any): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!input || typeof input !== 'object') return result;
+  for (const [id, value] of Object.entries(input))
+    if (typeof value === 'string' && safeBaseUrl(value))
+      result[id] = safeBaseUrl(value)!;
+  return result;
+}
+
+async function deviceCode(): Promise<string> {
+  let raw = '';
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync(
+        'reg.exe',
+        [
+          'query',
+          'HKLM\\SOFTWARE\\Microsoft\\Cryptography',
+          '/v',
+          'MachineGuid',
+        ],
+        { windowsHide: true }
+      );
+      raw = stdout.match(/MachineGuid\s+REG_SZ\s+([^\s]+)/i)?.[1] ?? '';
+    } else if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync('/usr/sbin/ioreg', [
+        '-rd1',
+        '-c',
+        'IOPlatformExpertDevice',
+      ]);
+      raw = stdout.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/)?.[1] ?? '';
+    } else throw new Error('当前系统暂不支持离线授权');
+  } catch (e) {
+    if ((e as Error).message.includes('暂不支持')) throw e;
+    throw new Error('无法读取设备标识，请检查系统权限后重试');
+  }
+  if (!raw.trim()) throw new Error('系统未返回有效设备标识，无法生成设备码');
+  return createHash('sha256')
+    .update(`${PRODUCT}:${raw.trim().toLowerCase()}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+async function verifyCode(code: string): Promise<LicenseStatus> {
+  try {
+    const device = await deviceCode();
+    const pem = await fs.readFile(path.join(__dirname, 'public.pem'), 'utf8');
+    const result = verifyLicense(code, device, pem);
+    if (result.ok)
+      return {
+        ok: true,
+        license: { id: result.license.id, expiresAt: result.license.expiresAt },
+      };
+    return { ok: false, reason: String(result.reason ?? '授权无效') };
+  } catch (e) {
+    return {
+      ok: false,
+      reason:
+        (e as Error).message === '无法读取设备标识，请检查系统权限后重试'
+          ? (e as Error).message
+          : '授权无效或客户端公钥缺失',
+    };
+  }
+}
+async function licenseStatus() {
+  try {
+    const saved = JSON.parse(await fs.readFile(licenseFile(), 'utf8'));
+    return await verifyCode(saved.code);
+  } catch {
+    return { ok: false, reason: '尚未激活' } as LicenseStatus;
+  }
+}
+function publishLicenseStatus(status: LicenseStatus) {
+  clearTimeout(licenseTimer);
+  if (win && !win.isDestroyed())
+    win.webContents.send('license:changed', status);
+  if (!status.ok || status.license.expiresAt === null) return;
+  const delay = Math.max(25, status.license.expiresAt - Date.now() + 25);
+  licenseTimer = setTimeout(
+    refreshLicenseStatus,
+    Math.min(delay, 2_147_483_647)
+  );
+  licenseTimer.unref();
+}
+function refreshLicenseStatus() {
+  void licenseStatus().then(publishLicenseStatus);
+}
+function assertSender(event: Electron.IpcMainInvokeEvent) {
+  if (
+    !win ||
+    event.sender !== win.webContents ||
+    event.senderFrame !== win.webContents.mainFrame
+  )
+    throw new Error('请求来源无效');
+  const url = event.senderFrame.url;
+  if (app.isPackaged) {
+    try {
+      if (
+        path.resolve(fileURLToPath(url)) !==
+        path.resolve(__dirname, '../dist/index.html')
+      )
+        throw new Error('invalid');
+    } catch {
+      throw new Error('仅允许当前应用页面访问此功能');
+    }
+  } else {
+    try {
+      if (
+        !process.env.VITE_DEV_SERVER_URL ||
+        new URL(url).origin !== new URL(process.env.VITE_DEV_SERVER_URL).origin
+      )
+        throw new Error('invalid');
+    } catch {
+      throw new Error('仅允许当前应用页面访问此功能');
+    }
+  }
+}
+function handle(
+  channel: string,
+  fn: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any
+) {
+  ipcMain.handle(channel, (event, ...args) => {
+    assertSender(event);
+    return fn(event, ...args);
+  });
+}
+function normalizeBaseUrl(value: string) {
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    throw new Error('模型服务地址格式无效');
+  }
+  if (
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    (u.protocol !== 'https:' &&
+      !(
+        u.protocol === 'http:' &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+      ))
+  )
+    throw new Error('模型服务必须使用 HTTPS（本机回环地址可使用 HTTP）');
+  return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+}
+function getKey(): string {
+  if (state.keyEndpoint !== normalizeBaseUrl(publicSettings().apiBaseUrl))
+    throw new Error('模型地址已变更，请重新保存该地址对应的 API Key');
+  if (!decryptedApiKey) throw new Error('请先在设置中保存 API Key');
+  return decryptedApiKey;
+}
+function publicSettings(): ModelSettings {
+  const apiBaseUrl = state.settings?.apiBaseUrl ?? DEFAULT_SETTINGS.apiBaseUrl;
+  return {
+    apiBaseUrl,
+    modelName: state.settings?.modelName ?? DEFAULT_SETTINGS.modelName,
+    hasKey: Boolean(decryptedApiKey && state.keyEndpoint === apiBaseUrl),
+    globalShortcut:
+      state.settings?.globalShortcut ?? DEFAULT_SETTINGS.globalShortcut,
+    minimizeToTray: state.settings?.minimizeToTray ?? true,
+    launchAtLogin: state.settings?.launchAtLogin ?? false,
+    dataPath: app.getPath('userData'),
+    keyHint: decryptedApiKey && state.keyEndpoint === apiBaseUrl ? maskApiKey(decryptedApiKey) : null,
+    usage: normalizeGatewayUsage(state.gatewayUsage ?? EMPTY_GATEWAY_USAGE),
+  };
+}
+function setShortcut(
+  shortcut: string,
+  previous = publicSettings().globalShortcut
+) {
+  if (previous === shortcut && globalShortcut.isRegistered(previous)) return;
+  if (
+    !globalShortcut.register(shortcut, () => {
+      if (!win) return;
+      if (win.isVisible() && win.isFocused()) win.hide();
+      else {
+        win.show();
+        win.focus();
+      }
+    })
+  )
+    throw new Error('快捷键不可用，请换一个组合键');
+  if (
+    previous &&
+    previous !== shortcut &&
+    globalShortcut.isRegistered(previous)
+  )
+    globalShortcut.unregister(previous);
+}
+
+function setLoginLaunch(openAtLogin: boolean) {
+  if (!app.isPackaged) return;
+  if (process.platform === 'win32') {
+    const launcher = process.env.PORTABLE_EXECUTABLE_FILE;
+    const executable =
+      launcher && path.isAbsolute(launcher) && /\.exe$/i.test(launcher)
+        ? launcher
+        : process.execPath;
+    app.setLoginItemSettings({ openAtLogin, path: executable, args: [] });
+  } else if (process.platform === 'darwin') {
+    app.setLoginItemSettings({ openAtLogin });
+  }
+}
+
+function registerIpc() {
+  handle('license:status', () => licenseStatus());
+  handle('license:device-code', () => deviceCode());
+  handle('license:activate', async (_e, code: string) => {
+    if (typeof code !== 'string')
+      return { ok: false, reason: '激活码格式无效' };
+    const result = await verifyCode(code);
+    if (result.ok) {
+      await atomicJson(licenseFile(), { code: code.trim() });
+      publishLicenseStatus(result);
+    }
+    return result;
+  });
+  handle('settings:get', async () => {
+    await unlockApiKey();
+    return publicSettings();
+  });
+  handle('settings:save', async (_e, input: SettingsUpdate) => {
+    if (settingsSaveBusy) throw new Error('设置正在保存，请稍后重试');
+    settingsSaveBusy = true;
+    try {
+      if (!input || typeof input !== 'object') throw new Error('设置格式无效');
+      const apiBaseUrl = normalizeBaseUrl(String(input.apiBaseUrl ?? ''));
+      const modelName = String(input.modelName ?? '')
+        .trim()
+        .slice(0, 120);
+      if (!modelName || modelName.length > 120) throw new Error('模型名称无效');
+      const shortcut = String(input.globalShortcut ?? 'Alt+Shift+W').slice(
+        0,
+        80
+      );
+      if (
+        !/^(Alt|Control|CommandOrControl|Super|Shift)(\+(Alt|Control|CommandOrControl|Super|Shift))*\+[A-Z0-9]$/.test(
+          shortcut
+        )
+      )
+        throw new Error('快捷键格式无效');
+      if (
+        input.apiKey !== undefined &&
+        (typeof input.apiKey !== 'string' || input.apiKey.length > 4096)
+      )
+        throw new Error('API Key 格式无效');
+      let encryptedKey: string | undefined;
+      const plaintextKey = input.apiKey?.trim();
+      if (plaintextKey) {
+        if (!(await safeStorage.isAsyncEncryptionAvailable()))
+          throw new Error('系统加密存储暂不可用，API Key 未保存');
+        encryptedKey = (
+          await safeStorage.encryptStringAsync(plaintextKey)
+        ).toString('base64');
+      }
+      const previousShortcut = publicSettings().globalShortcut;
+      if (shortcut !== previousShortcut)
+        setShortcut(shortcut, previousShortcut);
+      const previousLoginSetting = publicSettings().launchAtLogin;
+      const nextLoginSetting = Boolean(input.launchAtLogin);
+      try {
+        if (nextLoginSetting !== previousLoginSetting)
+          setLoginLaunch(nextLoginSetting);
+      } catch (error) {
+        if (shortcut !== previousShortcut)
+          setShortcut(previousShortcut, shortcut);
+        throw error;
+      }
+      const previousSettings = state.settings;
+      const previousEncryptedKey = state.encryptedKey;
+      const previousKeyEndpoint = state.keyEndpoint;
+      state.settings = {
+        apiBaseUrl,
+        modelName,
+        globalShortcut: shortcut,
+        minimizeToTray: Boolean(input.minimizeToTray),
+        launchAtLogin: nextLoginSetting,
+      };
+      if (encryptedKey) {
+        state.encryptedKey = encryptedKey;
+        state.keyEndpoint = apiBaseUrl;
+      }
+      try {
+        await persistState();
+      } catch (error) {
+        state.settings = previousSettings;
+        state.encryptedKey = previousEncryptedKey;
+        state.keyEndpoint = previousKeyEndpoint;
+        try {
+          if (nextLoginSetting !== previousLoginSetting)
+            setLoginLaunch(previousLoginSetting);
+        } catch {
+          /* retain previous saved preference */
+        }
+        if (shortcut !== previousShortcut) {
+          try {
+            setShortcut(previousShortcut, shortcut);
+          } catch {
+            /* old registration may be unavailable */
+          }
+        }
+        throw error;
+      }
+      if (plaintextKey) decryptedApiKey = plaintextKey;
+      return publicSettings();
+    } finally {
+      settingsSaveBusy = false;
+    }
+  });
+  handle('settings:test-connection', async () => {
+    await requireLicense();
+    await unlockApiKey();
+    const key = getKey();
+    const { apiBaseUrl, modelName } = publicSettings();
+    const options = {
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+      },
+      signal: AbortSignal.timeout(15_000),
+      redirect: 'manual' as const,
+    };
+    let response: Response;
+    try {
+      response = await fetch(`${apiBaseUrl}/models`, options);
+      if (response.status === 404 || response.status === 405) {
+        await response.body?.cancel();
+        response = await fetch(`${apiBaseUrl}/chat/completions`, {
+          ...options,
+          method: 'POST',
+          body: JSON.stringify({
+            model: modelName,
+            messages: [{ role: 'user', content: '回复 OK' }],
+            stream: false,
+            max_tokens: 1,
+          }),
+        });
+      }
+      await response.body?.cancel();
+    } catch {
+      throw new Error('连接失败，请检查网络与模型服务地址');
+    }
+    if (!response.ok)
+      throw new Error(
+        `连接失败（HTTP ${response.status}），请检查地址、密钥和模型配置`
+      );
+    return '连接成功';
+  });
+  handle('settings:clear-cache', async () => {
+    await win!.webContents.session.clearCache();
+  });
+  handle('gateway:open-page', async (_e, page: unknown) => {
+    const url = page === 'register' ? REGISTER_KEY_URL : page === 'recharge' ? RECHARGE_CONSOLE_URL : null;
+    if (!url) throw new Error('网关页面类型无效');
+    await shell.openExternal(url);
+  });
+  handle('document:pick', async () => {
+    const result = await dialog.showOpenDialog(win!, {
+      properties: ['openFile'],
+      filters: [{ name: '文档', extensions: ['md', 'txt', 'docx'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const name = path.basename(result.filePaths[0]);
+    const bytes = await fs.readFile(result.filePaths[0]);
+    if (bytes.length > MAX_DOC_BYTES) throw new Error('文件超过 4 MiB 限制');
+    return parseDocument(name, bytes);
+  });
+  handle('document:read', async (_e, input) => {
+    if (
+      !input ||
+      typeof input.name !== 'string' ||
+      !(input.bytes instanceof Uint8Array) ||
+      input.bytes.byteLength > MAX_DOC_BYTES
+    )
+      throw new Error('文件无效或超过 4 MiB 限制');
+    return parseDocument(path.basename(input.name), Buffer.from(input.bytes));
+  });
+  handle('knowledge:preview', async (_e, doc, mode) => {
+    validateDoc(doc, mode);
+    const parsed = parseKnowledgeBase(doc.name, doc.text, mode);
+    reviewedDocumentPreviews.set(
+      documentReviewKey(doc, parsed.entityType),
+      Date.now() + 10 * 60 * 1000
+    );
+    for (const [token, expires] of reviewedDocumentPreviews)
+      if (expires < Date.now()) reviewedDocumentPreviews.delete(token);
+    return {
+      ...parsed,
+      id: 'preview',
+      isActive: false,
+      updatedAt: Date.now(),
+      reviewed: false,
+    } as KnowledgeBaseRecord;
+  });
+  handle('knowledge:save', async (_e, doc, mode) => {
+    validateDoc(doc, mode);
+    const parsed = parseKnowledgeBase(doc.name, doc.text, mode);
+    const previewKey = documentReviewKey(doc, parsed.entityType);
+    if ((reviewedDocumentPreviews.get(previewKey) ?? 0) < Date.now())
+      throw new Error('请先预览并确认此版本的知识库内容');
+    reviewedDocumentPreviews.delete(previewKey);
+    if (parsed.entityType === 'ENTERPRISE' && !parsed.l1PublicContent)
+      throw new Error('无法识别明确的 L1 区域，拒绝保存为可用知识库');
+    const record = {
+      ...parsed,
+      id: createHash('sha256')
+        .update(`${Date.now()}-${Math.random()}`)
+        .digest('hex')
+        .slice(0, 20),
+      isActive: true,
+      updatedAt: Date.now(),
+      reviewed: true,
+    } as KnowledgeBaseRecord;
+    state.knowledge[record.id] = record;
+    await persistState();
+    return record;
+  });
+  handle('knowledge:remove', async (_e, id) => {
+    delete state.knowledge[String(id)];
+    await persistState();
+  });
+  handle('knowledge:preference', async (_e, id, text) => {
+    const kb = state.knowledge[String(id)];
+    if (
+      !kb?.reviewed ||
+      !kb.l1PublicContent ||
+      typeof text !== 'string' ||
+      !text.trim() ||
+      text.length > 20000
+    )
+      throw new Error('知识库不存在或内容无效');
+    const start = kb.rawContent.indexOf(kb.l1PublicContent);
+    if (start < 0) throw new Error('请先重新审核知识库分区');
+    const end = start + kb.l1PublicContent.length;
+    const preference = text
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join('\n');
+    kb.rawContent = `${kb.rawContent.slice(0, end)}\n\n### 长期表达偏好\n${preference}\n\n${kb.rawContent.slice(end)}`;
+    kb.reviewed = false;
+    kb.l1PublicContent = '';
+    kb.updatedAt = Date.now();
+    await persistState();
+    return kb;
+  });
+  handle('session:create', async (_e, scope: SessionScope) => {
+    await requireLicense();
+    if (
+      !scope ||
+      !['PERSONAL', 'ENTERPRISE'].includes(scope.entityMode) ||
+      !['ALL_IN_ONE', 'MOMENTS', 'ARTICLE', 'VIDEO'].includes(
+        scope.platformMode
+      ) ||
+      !['public', 'internal'].includes(scope.purpose)
+    )
+      throw new Error('会话范围无效');
+    if (
+      scope.kbId &&
+      (!state.knowledge[scope.kbId] ||
+        state.knowledge[scope.kbId].entityType !== scope.entityMode)
+    )
+      throw new Error('会话知识库不存在或主体模式不匹配');
+    if (
+      scope.purpose === 'internal' &&
+      (scope.entityMode !== 'ENTERPRISE' ||
+        !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(
+          scope.skill ?? ''
+        ))
+    )
+      throw new Error('内部会话必须选择有效企业技能');
+    if (scope.purpose === 'public' && scope.skill)
+      throw new Error('公开创作会话不能携带内部技能');
+    const id = createHash('sha256')
+      .update(`${Date.now()}-${Math.random()}`)
+      .digest('hex')
+      .slice(0, 20);
+    const session = {
+      ...scope,
+      id,
+      title: '新会话',
+      updatedAt: Date.now(),
+    } as ScopedSession;
+    state.sessions[id] = session;
+    state.history[id] = [];
+    await persistState();
+    return session;
+  });
+  handle('session:remove', async (_e, id) => {
+    if (lockedSessions.has(String(id)))
+      throw new Error('会话正在生成，请等待或取消后再删除');
+    delete state.sessions[String(id)];
+    delete state.history[String(id)];
+    if (state.historyEndpoint) delete state.historyEndpoint[String(id)];
+    await persistState();
+  });
+  handle('generation:cancel', (_e, requestId: string) => {
+    activeRequests.get(String(requestId))?.abort();
+  });
+  handle('generation:start', async (event, request: GenerateRequest) =>
+    generate(event, request)
+  );
+  handle('clipboard:copy', (_e, text) => {
+    if (typeof text !== 'string' || text.length > 500000)
+      throw new Error('复制内容无效');
+    clipboard.writeText(text);
+  });
+  handle(
+    'file:export',
+    async (_e, name: string, text: string, format: 'md' | 'docx' | 'json') =>
+      exportFile(name, text, format)
+  );
+}
+async function parseDocument(name: string, bytes: Buffer) {
+  if (bytes.length > MAX_DOC_BYTES) throw new Error('文件超过 4 MiB 限制');
+  if (/\.docx$/i.test(name)) {
+    try {
+      const { default: mammoth } = await import('mammoth');
+      const result = await mammoth.convertToHtml({ buffer: bytes });
+      const marked = result.value
+        .replace(
+          /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi,
+          (_m, level, body) => `${'#'.repeat(Number(level))} ${body}\n\n`
+        )
+        .replace(/<li\b[^>]*>/gi, '- ')
+        .replace(/<\/(?:p|li|ul|ol|table|tr|div)>/gi, '\n')
+        .replace(/<br\s*\/?>/gi, '\n');
+      const text = marked
+        .replace(/<[^>]*>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim();
+      if (!text) throw new Error('empty');
+      return { name, text };
+    } catch {
+      throw new Error(
+        'DOCX 解析失败，请确认文件未损坏；如标题结构丢失，请另存为 Markdown 后重新导入'
+      );
+    }
+  }
+  if (!/\.(md|txt)$/i.test(name))
+    throw new Error('仅支持 Markdown、TXT 和 DOCX 文件');
+  return { name, text: bytes.toString('utf8') };
+}
+function validateDoc(doc: any, mode?: string) {
+  if (
+    !doc ||
+    typeof doc.name !== 'string' ||
+    typeof doc.text !== 'string' ||
+    Buffer.byteLength(doc.text, 'utf8') > MAX_DOC_BYTES ||
+    (mode !== undefined && !['PERSONAL', 'ENTERPRISE'].includes(mode))
+  )
+    throw new Error('文档内容或主体类型无效');
+}
+function documentReviewKey(doc: { name: string; text: string }, mode: string) {
+  return createHash('sha256')
+    .update(`${mode}\0${doc.name}\0${doc.text}`)
+    .digest('hex');
+}
+async function requireLicense() {
+  const license = await licenseStatus();
+  if (!license.ok) {
+    publishLicenseStatus(license);
+    throw new Error(license.reason || '请先激活软件');
+  }
+}
+const L3 =
+  /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L3\s*[-—：:].*$/im;
+const L2 =
+  /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im;
+async function generate(
+  event: Electron.IpcMainInvokeEvent,
+  req: GenerateRequest
+): Promise<string> {
+  await requireLicense();
+  await unlockApiKey();
+  if (
+    !req ||
+    typeof req.requestId !== 'string' ||
+    !/^[A-Za-z0-9_-]{8,100}$/.test(req.requestId) ||
+    activeRequests.has(req.requestId) ||
+    typeof req.input !== 'string' ||
+    req.input.length > 50000 ||
+    !Array.isArray(req.attachments) ||
+    req.attachments.length > 5 ||
+    req.reviewed !== true ||
+    (req.stance !== undefined && !['甲方', '乙方'].includes(req.stance)) ||
+    (req.refinement !== undefined &&
+      (typeof req.refinement !== 'string' || req.refinement.length > 2000))
+  )
+    throw new Error('创作请求格式无效、未完成审核或超出长度限制');
+  const session = state.sessions[req.sessionId];
+  if (!session) throw new Error('会话不存在，请新建会话后重试');
+  const kb = session.kbId ? state.knowledge[session.kbId] : undefined;
+  if (session.kbId && (!kb || !kb.reviewed))
+    throw new Error('知识库尚未审核，请重新预览并确认 L1');
+  const attachments = req.attachments.map((a) => {
+    if (
+      !a ||
+      typeof a.name !== 'string' ||
+      typeof a.text !== 'string' ||
+      a.text.length > MAX_DOC_BYTES
+    )
+      throw new Error('附件格式无效或超过大小限制');
+    return a;
+  });
+  const userContent = [
+    req.input,
+    ...attachments.map((a) => `【附件：${a.name}】\n${a.text}`),
+    req.refinement ? `【本次修改要求】\n${req.refinement}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const endpoint = normalizeBaseUrl(publicSettings().apiBaseUrl);
+  if (!userContent.trim()) throw new Error('请输入创作素材');
+  if (L3.test(userContent) || attachments.some((a) => L3.test(a.text)))
+    throw new Error('内容含 L3 区域，禁止发送给模型');
+  const containsL2 =
+    L2.test(userContent) || attachments.some((a) => L2.test(a.text));
+  let allowL2 = false;
+  if (session.purpose === 'internal') {
+    if (
+      !['CONTRACT_AUDIT', 'PROPOSAL_ADVISOR', 'MEETING_ACTION'].includes(
+        session.skill ?? ''
+      )
+    )
+      throw new Error('所选内部技能无效');
+    if (session.skill === 'MEETING_ACTION' && containsL2)
+      throw new Error('决策待办技能不允许发送 L2 内容');
+    allowL2 =
+      session.skill !== 'MEETING_ACTION' && Boolean(kb?.l2InternalContent);
+    if (
+      (containsL2 || allowL2) &&
+      (!req.l2Recipient || normalizeBaseUrl(req.l2Recipient) !== endpoint)
+    )
+      throw new Error('请明确确认当前模型接收方后再发送 L2 内容');
+  } else {
+    if (containsL2) throw new Error('对外会话禁止发送 L2 内部内容');
+  }
+  if (lockedSessions.has(session.id))
+    throw new Error('该会话已有请求正在生成，请等待或取消后重试');
+  const controller = new AbortController();
+  activeRequests.set(req.requestId, controller);
+  lockedSessions.add(session.id);
+  try {
+    if (
+      state.historyEndpoint?.[session.id] &&
+      state.historyEndpoint[session.id] !== endpoint
+    )
+      state.history[session.id] = [];
+    const history = state.history[session.id] ?? [];
+    const system =
+      session.purpose === 'internal'
+        ? buildEnterpriseSkillPrompt(session.skill!, kb, allowL2)
+        : buildWorkbenchSystemPrompt(
+            session.entityMode,
+            session.platformMode,
+            kb
+          );
+    const user = [
+      session.purpose === 'internal' && req.stance
+        ? `审查立场：${req.stance}`
+        : '',
+      userContent,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...history,
+      { role: 'user', content: user },
+    ];
+    let output = '';
+    let responseUsage: { inputTokens: number; outputTokens: number } | undefined;
+    const s = publicSettings();
+    await streamChatCompletion(
+      { ...s, apiKey: getKey() } as any,
+      [{ role: 'system', content: system }, ...messages],
+      {
+        onChunk: (text) => {
+          output = text;
+          if (!event.sender.isDestroyed())
+            event.sender.send('generation:chunk', req.requestId, text);
+        },
+        onDone: (text) => {
+          output = text;
+        },
+        onUsage: (usage) => { responseUsage = usage; },
+        onError: (message) => {
+          throw new Error(message);
+        },
+      },
+      controller.signal
+    );
+    if (controller.signal.aborted) throw new Error('生成已取消');
+    if (!output.trim())
+      throw new Error('模型未返回有效内容，请检查网关或稍后重试');
+    state.gatewayUsage = recordGatewayUsage(
+      normalizeGatewayUsage(state.gatewayUsage ?? EMPTY_GATEWAY_USAGE),
+      s.apiBaseUrl,
+      s.modelName,
+      responseUsage
+    );
+    state.history[session.id] = [
+      ...messages,
+      { role: 'assistant' as const, content: output },
+    ].slice(-24);
+    state.historyEndpoint ??= {};
+    state.historyEndpoint[session.id] = endpoint;
+    session.updatedAt = Date.now();
+    await persistState();
+    return output;
+  } finally {
+    activeRequests.delete(req.requestId);
+    lockedSessions.delete(session.id);
+  }
+}
+
+async function exportFile(
+  name: string,
+  text: string,
+  format: 'md' | 'docx' | 'json'
+) {
+  if (
+    typeof name !== 'string' ||
+    typeof text !== 'string' ||
+    (format === 'docx' && text.length > 2_000_000) ||
+    !['md', 'docx', 'json'].includes(format)
+  )
+    throw new Error('导出内容无效');
+  const result = await dialog.showSaveDialog(win!, {
+    defaultPath: `${path.basename(name, path.extname(name))}.${format}`,
+    filters: [{ name: format.toUpperCase(), extensions: [format] }],
+  });
+  if (result.canceled || !result.filePath) return false;
+  const bytes = format === 'docx' ? makeDocx(text) : Buffer.from(text, 'utf8');
+  await fs.writeFile(result.filePath, bytes);
+  return true;
+}
+// Minimal valid OOXML DOCX writer; ZIP entries use STORE and CRC32, avoiding new runtime dependencies.
+function makeDocx(text: string): Buffer {
+  const esc = (s: string) =>
+    s
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const paragraphs = text
+    .split(/\r?\n/)
+    .map(
+      (line) =>
+        `<w:p><w:r><w:t xml:space="preserve">${esc(line)}</w:t></w:r></w:p>`
+    )
+    .join('');
+  const entries: Record<string, string> = {
+    '[Content_Types].xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    '_rels/.rels':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraphs}<w:sectPr/></w:body></w:document>`,
+  };
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc = (b: Buffer) => {
+    let c = 0xffffffff;
+    for (const x of b) c = crcTable[(c ^ x) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset: number = 0;
+  for (const [name, content] of Object.entries(entries)) {
+    const n = Buffer.from(name),
+      data = Buffer.from(content),
+      sum = crc(data);
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt32LE(sum, 14);
+    lh.writeUInt32LE(data.length, 18);
+    lh.writeUInt32LE(data.length, 22);
+    lh.writeUInt16LE(n.length, 26);
+    locals.push(lh, n, data);
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt32LE(sum, 16);
+    ch.writeUInt32LE(data.length, 20);
+    ch.writeUInt32LE(data.length, 24);
+    ch.writeUInt16LE(n.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    centrals.push(ch, n);
+    offset += lh.length + n.length + data.length;
+  }
+  const centralSize: number = centrals.reduce<number>(
+    (x, b) => x + b.length,
+    0
+  );
+  const entryCount = Object.keys(entries).length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entryCount, 8);
+  end.writeUInt16LE(entryCount, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, end]);
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 1024,
+    minHeight: 680,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.session.setPermissionRequestHandler(
+    (_contents, _permission, callback) => callback(false)
+  );
+  win.webContents.session.setPermissionCheckHandler(() => false);
+  win.webContents.on('will-navigate', (event, target) => {
+    let allowed = false;
+    try {
+      allowed =
+        !app.isPackaged && process.env.VITE_DEV_SERVER_URL
+          ? new URL(target).origin ===
+            new URL(process.env.VITE_DEV_SERVER_URL).origin
+          : path.resolve(fileURLToPath(target)) ===
+            path.resolve(__dirname, '../dist/index.html');
+    } catch {
+      /* malformed navigation denied */
+    }
+    if (!allowed) event.preventDefault();
+  });
+  win.once('ready-to-show', () => win?.show());
+  win.webContents.once('did-finish-load', refreshLicenseStatus);
+  win.on('focus', refreshLicenseStatus);
+  if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL)
+    void win.loadURL(process.env.VITE_DEV_SERVER_URL);
+  else void win.loadFile(path.resolve(__dirname, '../dist/index.html'));
+  win.on('close', (event) => {
+    if (!quitting && publicSettings().minimizeToTray) {
+      event.preventDefault();
+      win?.hide();
+    }
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+}
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'logo.png'));
+  if (icon.isEmpty()) return;
+  tray = new Tray(icon);
+  tray.setToolTip('个人/企业文案工作台');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: '显示工作台',
+        click: () => {
+          win?.show();
+          win?.focus();
+        },
+      },
+      {
+        label: '新建灵感速记',
+        click: () => {
+          win?.show();
+          win?.focus();
+          win?.webContents.send('inspiration:new');
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出',
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ])
+  );
+  tray.on('double-click', () => {
+    win?.show();
+    win?.focus();
+  });
+}
+const userDataArgIndex = process.argv.findIndex(
+  (arg) => arg === '--user-data-dir'
+);
+const userDataArg =
+  userDataArgIndex >= 0
+    ? process.argv[userDataArgIndex + 1]
+    : process.argv
+        .find((arg) => arg.startsWith('--user-data-dir='))
+        ?.slice('--user-data-dir='.length);
+if (userDataArg?.trim())
+  app.setPath('userData', path.resolve(userDataArg.trim()));
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+else {
+  app.on('second-instance', () => {
+    if (win) {
+      win.show();
+      win.focus();
+    }
+  });
+  app.whenReady().then(async () => {
+    await loadState();
+    registerIpc();
+    createWindow();
+    createTray();
+    const shortcut = publicSettings().globalShortcut || 'Alt+Shift+W';
+    try {
+      setShortcut(shortcut, '');
+    } catch {
+      state.settings = {
+        ...(state.settings ?? DEFAULT_SETTINGS),
+        globalShortcut: 'Alt+Shift+W',
+      };
+      try {
+        setShortcut('Alt+Shift+W', '');
+      } catch {
+        console.warn('全局快捷键不可用，用户仍可从托盘显示工作台。');
+      }
+      await persistState();
+    }
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => {
+    clearTimeout(licenseTimer);
+    globalShortcut.unregisterAll();
+    for (const c of activeRequests.values()) c.abort();
+  });
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    else win?.show();
+  });
+}
