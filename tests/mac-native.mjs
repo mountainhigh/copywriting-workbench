@@ -51,6 +51,7 @@ try {
   assert.equal(state.publicKey, '');
   await app.quit();
   console.log('macOS ' + process.arch + ' 双应用原生签名校验、启动、离线授权、重启与快捷键设置通过');
+  execFileSync(process.execPath, ['tests/v12-desktop.mjs', client, issuer], { stdio: 'inherit', timeout: 210_000 });
 } finally {
   app?.close();
   rmSync(temp, { recursive: true, force: true });

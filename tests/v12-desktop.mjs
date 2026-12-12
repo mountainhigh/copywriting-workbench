@@ -8,8 +8,8 @@ import {setTimeout as delay} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {issueLicense} from '../tools/license-admin/signing.mjs';
 const profile=mkdtempSync(join(tmpdir(),'cw-12-e2e-'));
-const binary=resolve('.test-output/win12/CopywritingWorkbench.exe');
-const issuer=resolve('.test-output/issuer12');
+const binary=resolve(process.argv[2] ?? '.test-output/win12/CopywritingWorkbench.exe');
+const issuer=resolve(process.argv[3] ?? '.test-output/issuer12');
 const requests=[];
 let invalid=false,slow=false;
 function reply(messages){
@@ -47,7 +47,7 @@ const set=(sel,v)=>check(setControl(sel,v),sel);
 const task=(name,input={})=>call('creativeTask',{requestId:crypto.randomUUID(),mode:'PERSONAL',task:name,input});
 const read=name=>app.eval("new Promise(resolve=>{const q=indexedDB.open('copywriting-workbench-v1');q.onsuccess=()=>{const db=q.result;const rows=db.transaction('"+name+"').objectStore('"+name+"').getAll();rows.onsuccess=()=>{resolve(rows.result);db.close()}}})");
 const start=async()=>{
- app=await launch(binary,profile);
+ app=await launch(binary,profile,process.platform === 'darwin' && process.env.GITHUB_ACTIONS === 'true' ? ['--use-mock-keychain'] : []);
  await check('!!window.electronAPI');
  await app.eval('window.confirm=()=>true;true');
 };
@@ -187,7 +187,7 @@ try{
  console.log('S02/S03 在途取消、确认前更换模型后拒绝外发通过');
  assert.doesNotMatch(JSON.stringify(requests),/PRIVATE_TRAP|未审核内容|sk-e2e/);
  assert.ok(!readFileSync(join(profile,'workbench-private.json'),'utf8').includes(settings.apiKey));
- console.log('Windows V1.2 desktop PASS');
+ console.log(process.platform,process.arch,'V1.2 desktop PASS');
 }catch(error){
  console.log((await app?.eval('document.body.innerText').catch(()=>''))?.slice(-650));
  await app?.screenshot(resolve('.test-output/failure12.png')).catch(()=>{});
