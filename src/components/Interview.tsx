@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpenCheck, CheckCircle2, Circle, LockKeyhole, Pause, Sparkles } from 'lucide-react';
 import type { CreativeContext } from '../types/creative';
+import { currentScope, assertCurrent, registerLeaveGuard } from '../core/project';
+import { commit, trackCreativeWrite } from '../db/creative';
 import { baseRow, belongs } from '../core/creative';
 import {
   answerTitle,
@@ -59,11 +61,17 @@ function Suggestions({
 }
 
 export function Interview({ ctx }: { ctx: CreativeContext }) {
+  const scope = currentScope();
   const [record, setRecord] = useState<InterviewRecord>();
   const [style, setStyle] = useState<StyleDraft>();
   const [pending, setPending] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const writing = useRef(Promise.resolve());
+  const persisted = useRef(new Map<string, number>());
+  useEffect(
+    () => registerLeaveGuard(() => !saveError || confirm('访谈尚未保存成功，放弃未保存的修改并切换？')),
+    [saveError],
+  );
   const locked = useRef(false);
   const noEdit = !ctx.enabled || ctx.busy || pending;
   const personal = ctx.kb?.entityType === 'PERSONAL' && ctx.kb.reviewed ? ctx.kb : undefined;
@@ -71,16 +79,37 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
 
   // 每次输入即排队写入。同一条记录先完成本地保存，才允许启动基于版本的操作。
   function save(value: InterviewRecord) {
-    const next = { ...value, updatedAt: Date.now(), reviewRevision: value.reviewRevision + 1 };
+    assertCurrent(scope);
+    const next = {
+      ...value,
+      revision: value.reviewRevision + 1,
+      updatedAt: Date.now(),
+      reviewRevision: value.reviewRevision + 1,
+    };
     setRecord(next);
-    writing.current = writing.current
-      .catch(() => undefined)
-      .then(async () => {
-        await db.kbInterviews.put(next);
-      });
+    if (!persisted.current.has(value.id)) persisted.current.set(value.id, value.reviewRevision);
+    writing.current = trackCreativeWrite(
+      writing.current
+        .catch(() => undefined)
+        .then(async () => {
+          await commit(scope, [db.kbInterviews], async () => {
+            const previous = await db.kbInterviews.get(next.id);
+            const expected = persisted.current.get(value.id);
+            if (
+              !ctx.enabled ||
+              !belongs(next, 'PERSONAL') ||
+              (previous && (!belongs(previous, 'PERSONAL') || previous.reviewRevision !== expected)) ||
+              (!previous && expected !== 0)
+            )
+              throw Error('访谈版本已更改，请重新打开');
+            await db.kbInterviews.put(next);
+          });
+          persisted.current.set(next.id, next.reviewRevision);
+        }),
+    );
     void writing.current.then(
       () => setSaveError(false),
-      () => setSaveError(true)
+      () => setSaveError(true),
     );
     return writing.current;
   }
@@ -91,6 +120,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
     setPending(true);
     try {
       await writing.current;
+      assertCurrent(scope);
       await task();
     } catch (error) {
       ctx.toast((error as Error).message || '操作失败，当前内容已保留。');
@@ -136,11 +166,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
             <button className="primary" disabled={noEdit} onClick={() => start()}>
               新建档案
             </button>
-            <button
-              className="secondary"
-              disabled={noEdit || !personal}
-              onClick={() => start(true)}
-            >
+            <button className="secondary" disabled={noEdit || !personal} onClick={() => start(true)}>
               从现有个人知识库补充
             </button>
             <span className="muted">
@@ -190,11 +216,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
   const markdown = publicMarkdown(current.answers);
   const steps = [
     ...questions,
-    ...current.followups.map((item, i) => [
-      'followup' + (i + 1),
-      '补充题 ' + (i + 1),
-      item.question,
-    ]),
+    ...current.followups.map((item, i) => ['followup' + (i + 1), '补充题 ' + (i + 1), item.question]),
   ];
   const [qid, section, question] = steps[current.step];
   const answer = current.answers.find((a) => a.questionId === qid)!;
@@ -222,6 +244,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
     void perform(async () => {
       const input = { interviewId: current.id, revision: current.reviewRevision };
       const result = await ctx.run(task, input);
+      assertCurrent(scope);
       if (!result) return;
       if (task === 'interviewOrganize') await save({ ...current, suggestions: result });
       else if (task === 'styleBuild') setStyle(result);
@@ -309,8 +332,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
 
   const fields = current.answers.filter((a) => a.questionId !== 'private');
   const preference = (id: string) =>
-    ['goal', 'toneAndStyle', 'forbiddenRules', 'examples'].includes(id) ||
-    id.startsWith('preference');
+    ['goal', 'toneAndStyle', 'forbiddenRules', 'examples'].includes(id) || id.startsWith('preference');
   const sections = [
     { title: '事实与经历', items: fields.filter((a) => !preference(a.questionId)) },
     { title: '表达偏好', items: fields.filter((a) => preference(a.questionId)) },
@@ -549,9 +571,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
                       status: 'REVIEW',
                       reviewRevision: 0,
                       suggestions: undefined,
-                      answers: current.answers.map((a) =>
-                        editAnswer(a.questionId, a.text, a.recorded)
-                      ),
+                      answers: current.answers.map((a) => editAnswer(a.questionId, a.text, a.recorded)),
                     });
                     setStyle(undefined);
                   })
@@ -563,9 +583,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
           </section>
           <section className="panel">
             <h2>个性化表达 Skill</h2>
-            <p className="muted">
-              根据本版的公开内容生成规则。检查并保存后，可在文案台和选题时选用。
-            </p>
+            <p className="muted">根据本版的公开内容生成规则。检查并保存后，可在文案台和选题时选用。</p>
             <div className="row">
               <button
                 className="secondary"
@@ -574,11 +592,7 @@ export function Interview({ ctx }: { ctx: CreativeContext }) {
               >
                 本地生成表达规则
               </button>
-              <button
-                className="secondary"
-                disabled={!canGenerate}
-                onClick={() => ai('styleBuild')}
-              >
+              <button className="secondary" disabled={!canGenerate} onClick={() => ai('styleBuild')}>
                 <Sparkles size={13} /> AI 提炼表达规则
               </button>
               <button className="iv-link" onClick={() => ctx.go('strategies')}>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bookmark, Check, ExternalLink, RefreshCw, Search } from 'lucide-react';
 import { db } from '../db/database';
+import { currentScope, assertCurrent, type Scope, registerLeaveGuard } from '../core/project';
+import { commit } from '../db/creative';
 import { baseRow, belongs } from '../core/creative';
 import {
   manualSource,
@@ -18,8 +20,7 @@ const unavailable = { hasKey: false, verified: false };
 const providers = { hn: 'Hacker News · 科技社区', brave: 'Brave Web Search' };
 const ranges = { pd: '最近 24 小时', pw: '最近 7 天', pm: '最近 30 天' };
 const message = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请重试');
-const formatTime = (date: string | number) =>
-  new Date(date).toLocaleString('zh-CN', { hour12: false });
+const formatTime = (date: string | number) => new Date(date).toLocaleString('zh-CN', { hour12: false });
 
 function useSearchStatus() {
   const [state, setState] = useState(unavailable);
@@ -42,7 +43,7 @@ export function SearchSettings({ ctx }: Props) {
   const [info, setInfo] = useState('');
   const [pending, setPending] = useState(false);
   async function configure(provider?: SearchProvider) {
-    if (!window.electronAPI || pending) return;
+    if (!window.electronAPI || !ctx.enabled || ctx.busy || pending) return;
     setInfo('');
     setPending(true);
     try {
@@ -89,9 +90,7 @@ export function SearchSettings({ ctx }: Props) {
       <div className="search-setting-line">
         <div>
           <strong>Brave Web Search</strong>
-          <small>
-            {state.verified ? '已验证' : state.hasKey ? '待测试连接' : '未配置搜索密钥'}
-          </small>
+          <small>{state.verified ? '已验证' : state.hasKey ? '待测试连接' : '未配置搜索密钥'}</small>
         </div>
         <button
           className="outline-button"
@@ -102,8 +101,8 @@ export function SearchSettings({ ctx }: Props) {
         </button>
       </div>
       <p className="privacy-note">
-        复制 Brave
-        搜索密钥后点击下方按钮，由桌面端从剪贴板读取并加密保存。测试通过后可在热点发现中选择 Brave。
+        复制 Brave 搜索密钥后点击下方按钮，由桌面端从剪贴板读取并加密保存。测试通过后可在热点发现中选择
+        Brave。
       </p>
       <button
         className="outline-button"
@@ -123,8 +122,10 @@ export function SearchSettings({ ctx }: Props) {
 
 // Preserve an immutable source even after the user removes it from favorites.
 // The transaction serializes rapid clicks, including two URLs differing only by tracking tags.
-async function persist(item: SourceItem, save: boolean) {
-  return db.transaction('rw', db.sourceItems, async () => {
+async function persist(scope: Scope, item: SourceItem, save: boolean) {
+  return commit(scope, [db.sourceItems], async () => {
+    if (item.workspaceId !== scope.workspaceId || item.entityMode !== scope.entityMode)
+      throw Error('素材不在当前项目');
     const existing = await db.sourceItems
       .where('[workspaceId+canonicalUrlKey]')
       .equals([item.workspaceId, item.canonicalUrlKey])
@@ -141,7 +142,11 @@ async function persist(item: SourceItem, save: boolean) {
       .first();
     if (existing) {
       if (save && !existing.isSaved) {
-        await db.sourceItems.update(existing.id, { isSaved: true, updatedAt: Date.now() });
+        await db.sourceItems.update(existing.id, {
+          isSaved: true,
+          revision: (existing.revision ?? 0) + 1,
+          updatedAt: Date.now(),
+        });
       }
       return existing.id;
     }
@@ -153,10 +158,11 @@ async function persist(item: SourceItem, save: boolean) {
 }
 
 export function Discovery({ ctx }: Props) {
-  return <DiscoveryBody key={ctx.mode} ctx={ctx} />;
+  return <DiscoveryBody key={currentScope().epoch} ctx={ctx} />;
 }
 
 function DiscoveryBody({ ctx }: Props) {
+  const scope = currentScope();
   const state = useSearchStatus();
   const mounted = useRef(false);
   useEffect(() => {
@@ -177,6 +183,13 @@ function DiscoveryBody({ ctx }: Props) {
   const [snippet, setSnippet] = useState('');
   const [url, setUrl] = useState('');
   const [date, setDate] = useState('');
+  useEffect(
+    () =>
+      registerLeaveGuard(
+        () => !(title || snippet || url || date) || confirm('素材尚未保存，放弃并切换？'),
+      ),
+    [title, snippet, url, date],
+  );
   const [picks, setPicks] = useState<string[]>([]);
   const sources = ctx.rows.sourceItems.filter((row) => belongs(row, ctx.mode));
   const saved = sources.filter((x) => x.isSaved);
@@ -215,6 +228,7 @@ function DiscoveryBody({ ctx }: Props) {
           provider,
           refresh,
         });
+        assertCurrent(scope);
         setResult(response);
       } catch (e) {
         setError(message(e));
@@ -239,9 +253,10 @@ function DiscoveryBody({ ctx }: Props) {
       )
         throw Error('请重新选择当前主体的素材');
       const ids = [...selected];
-      for (const row of fresh) ids.push(await persist(row, false));
+      for (const row of fresh) ids.push(await persist(scope, row, false));
       await ctx.refresh();
       if (!mounted.current) return;
+      assertCurrent(scope);
       ctx.select([...new Set(ids)]);
       ctx.go('topics');
     });
@@ -260,13 +275,24 @@ function DiscoveryBody({ ctx }: Props) {
     const star = () =>
       operate(async () => {
         if (existing?.isSaved) {
-          await db.sourceItems.update(existing.id, { isSaved: false, updatedAt: Date.now() });
+          await commit(scope, [db.sourceItems], async () => {
+            const row = await db.sourceItems.get(existing.id);
+            if (!row || !belongs(row, ctx.mode) || row.updatedAt !== existing.updatedAt)
+              throw Error('素材已变更，请重新选择');
+            await db.sourceItems.update(existing.id, {
+              isSaved: false,
+              revision: (row.revision ?? 0) + 1,
+              updatedAt: Date.now(),
+            });
+          });
           if (!mounted.current) return;
+          assertCurrent(scope);
           ctx.select(selected.filter((x) => x !== id));
           ctx.toast('已取消收藏，原有选题仍可查看来源');
         } else {
-          const savedId = await persist(item, true);
+          const savedId = await persist(scope, item, true);
           if (!mounted.current) return;
+          assertCurrent(scope);
           if (picks.includes(item.id)) {
             setPicks(picks.filter((x) => x !== item.id));
             ctx.select([...selected, savedId]);
@@ -384,11 +410,7 @@ function DiscoveryBody({ ctx }: Props) {
                 </option>
               ))}
             </select>
-            <button
-              className="primary"
-              type="submit"
-              disabled={unavailableBrave || !keyword.trim()}
-            >
+            <button className="primary" type="submit" disabled={unavailableBrave || !keyword.trim()}>
               <Search size={15} /> 搜索
             </button>
           </fieldset>
@@ -425,9 +447,7 @@ function DiscoveryBody({ ctx }: Props) {
         </span>
         {unavailableBrave && (
           <div className="discovery-note">
-            {state.hasKey
-              ? '请先在设置中测试 Brave 连接。'
-              : '尚未配置 Brave 搜索密钥，请前往设置。'}
+            {state.hasKey ? '请先在设置中测试 Brave 连接。' : '尚未配置 Brave 搜索密钥，请前往设置。'}
             也可直接添加手动素材。
           </div>
         )}
@@ -517,7 +537,7 @@ function DiscoveryBody({ ctx }: Props) {
             disabled={blocked || !title.trim() || !snippet.trim()}
             onClick={() =>
               void operate(async () => {
-                await persist(manualSource(baseRow(ctx.mode), title, snippet, url, date), true);
+                await persist(scope, manualSource(baseRow(ctx.mode), title, snippet, url, date), true);
                 await ctx.refresh();
                 setTitle('');
                 setSnippet('');

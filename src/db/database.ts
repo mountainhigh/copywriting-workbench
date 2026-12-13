@@ -1,3 +1,5 @@
+import { defaults, type Project } from '../core/project';
+import { migrateV3 } from './upgrade';
 import type { CreativeRows } from '../types/creative';
 import Dexie, { type Table } from 'dexie';
 import { DEFAULT_API_BASE_URL, DEFAULT_MODEL_NAME } from '../core/config';
@@ -32,6 +34,14 @@ class WorkbenchDatabase extends Dexie {
   creationPlans!: Table<CreativeRows['creationPlans'][number], string>;
   planEntries!: Table<CreativeRows['planEntries'][number], string>;
 
+  workspaces!: Table<Project, string>;
+  projectMaterials!: Table<any, string>;
+  projectRules!: Table<any, string>;
+  importBatches!: Table<any, string>;
+  operationReceipts!: Table<any, string>;
+  publicationFacts!: Table<any, string>;
+  workTopics!: Table<any, string>;
+
   constructor() {
     super('copywriting-workbench-v1');
     this.version(1).stores({
@@ -50,9 +60,33 @@ class WorkbenchDatabase extends Dexie {
       writingStrategies: shared + ', kind',
       contentAnalyses: shared,
       creationPlans: shared + ', [workspaceId+startDate]',
-      planEntries:
-        shared + ', [workspaceId+date], planId, topicId, draftAssetId',
+      planEntries: shared + ', [workspaceId+date], planId, topicId, draftAssetId',
     });
+    this.version(3)
+      .stores({
+        knowledgeBases: shared + ',entityType,updatedAt,isActive',
+        sessions: shared + ',entityMode,platformMode,updatedAt,kbId',
+        messages: 'id,sessionId,createdAt,workspaceId,[workspaceId+sessionId+createdAt]',
+        draftAssets:
+          shared +
+          ',platform,entityType,status,isStarred,updatedAt,&[workspaceId+workId+revisionNo],&[workspaceId+seriesKey+workNo]',
+        inspirations: 'id,createdAt,isConverted,workspaceId,[workspaceId+createdAt]',
+        topicItems: shared + ',status,kbId,[workspaceId+originKey]',
+        workspaces: 'id,&[entityMode+nameKey]',
+        projectMaterials: shared + ',&[workspaceId+originKey],[workspaceId+kind]',
+        projectRules: shared + ',&[workspaceId+ruleKey+version]',
+        importBatches: shared + ',[workspaceId+createdAt]',
+        operationReceipts: 'id,workspaceId',
+        publicationFacts: shared + ',[workspaceId+workId]',
+        workTopics: shared + ',&[workspaceId+workId+topicId],[workspaceId+topicId]',
+      })
+      .upgrade(migrateV3);
+    this.on('populate', (tx) =>
+      tx
+        .table('workspaces')
+        .bulkAdd(defaults())
+        .then(() => undefined),
+    );
   }
 }
 
@@ -68,9 +102,7 @@ const DEFAULT_SETTINGS: LocalSettings = {
 
 export function loadLocalSettings(): LocalSettings {
   try {
-    const parsed = JSON.parse(
-      localStorage.getItem(SETTINGS_KEY) || '{}',
-    ) as Partial<LocalSettings>;
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') as Partial<LocalSettings>;
     const safe: LocalSettings = {
       apiBaseUrl:
         typeof parsed.apiBaseUrl === 'string' && parsed.apiBaseUrl.trim()

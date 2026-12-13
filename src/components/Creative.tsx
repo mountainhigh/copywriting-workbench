@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import type { CreativeContext, Page } from '../types/creative';
 import type { DraftAsset, InspirationItem } from '../types/workbench';
+import { beginWriting } from '../core/creative';
+import { currentScope } from '../core/project';
 import { localDay, weekDates } from '../core/plans';
 import { Interview } from './Interview';
 import { Discovery } from './Discovery';
@@ -42,6 +44,20 @@ export function Creative({
   ideas: InspirationItem[];
 }) {
   const personal = ctx.mode === 'PERSONAL';
+  const scope = currentScope();
+  drafts = drafts.filter(
+    (d) => !d.hidden && d.workspaceId === scope.workspaceId && d.entityType === ctx.mode,
+  );
+  ideas = ideas.filter(
+    (i) => i.workspaceId === scope.workspaceId && (i.entityMode ?? 'PERSONAL') === ctx.mode,
+  );
+  if (
+    scope.entityMode !== ctx.mode ||
+    Object.values(ctx.rows).some((table) =>
+      table.some((row: { workspaceId: string }) => row.workspaceId !== scope.workspaceId),
+    )
+  )
+    return null;
   const { topicItems, planEntries, sourceItems } = ctx.rows;
   const dates = weekDates(localDay());
   const todo = planEntries
@@ -62,16 +78,32 @@ export function Creative({
       <div className="cw-wrap stack">
         <span className="eyebrow">内容创作　/　{personal ? '个人 IP' : '企业官号'}</span>
         {!ctx.enabled && (
-          <p className="muted">静态预览 · 请在已激活的 桌面客户端使用创作和搜索服务。</p>
+          <p className="muted">
+            {window.electronAPI
+              ? '当前只读，激活后可继续创作。'
+              : '静态预览 · 请在已激活的桌面客户端使用创作和搜索服务。'}
+          </p>
         )}
         {page === 'home' && (
           <>
             <div className="row cw-between">
               <h1>今天，创作什么？</h1>
-              <button className="primary" onClick={() => ctx.go('studio')}>
-                <PenLine size={16} />
-                开始写文案
-              </button>
+              <div className="row">
+                {ctx.enabled && personal && ctx.onProjectWrite && (
+                  <>
+                    <button className="secondary" onClick={() => ctx.go('project')}>
+                      关联项目资料
+                    </button>
+                    <button className="secondary" onClick={() => ctx.onProjectWrite?.('')}>
+                      按项目创作
+                    </button>
+                  </>
+                )}
+                <button className="primary" onClick={() => ctx.go('studio')}>
+                  <PenLine size={16} />
+                  开始写文案
+                </button>
+              </div>
             </div>
             <section className="panel row cw-between cw-kb">
               <NotebookPen size={25} />
@@ -85,10 +117,7 @@ export function Creative({
                       : '在文案台导入资料并审核 L1 对外分区。'}
                 </p>
               </div>
-              <button
-                className="secondary"
-                onClick={() => ctx.go(personal ? 'interview' : 'studio')}
-              >
+              <button className="secondary" onClick={() => ctx.go(personal ? 'interview' : 'studio')}>
                 {personal ? (ctx.kb ? '查看访谈记录' : '开始访谈') : '打开文案台'}
                 <ArrowUpRight size={15} />
               </button>
@@ -112,7 +141,12 @@ export function Creative({
                 </div>
                 {todo.length ? (
                   todo.map((p) => (
-                    <button key={p.id} className="cw-line" onClick={() => ctx.start(p)}>
+                    <button
+                      key={p.id}
+                      className="cw-line"
+                      disabled={!ctx.enabled}
+                      onClick={() => beginWriting(ctx, p)}
+                    >
                       <small>{p.date.slice(5)}</small>
                       {p.title}
                     </button>

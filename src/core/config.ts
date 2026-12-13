@@ -1,9 +1,8 @@
-// 发布配置：公司调整网关、默认模型或门户路径时，从这里统一替换。
-export const DEFAULT_API_BASE_URL = 'https://token.zhisuaninfo.com/v1';
+// 发布配置：官网和 API 共用同一域名，模型请求走 /v1。
+export const REGISTER_KEY_URL = 'https://token.zhisuaninfo.com/';
+export const DEFAULT_API_BASE_URL = new URL('/v1', REGISTER_KEY_URL).href;
 export const DEFAULT_MODEL_NAME = 'DeepSeek-V4.1-Flash';
 
-// 发布前核对官网注册网址的最终链接。
-export const REGISTER_KEY_URL = 'https://token.zhisuaninfo.com/';
 export const ENTERPRISE_CONSULTATION_TEXT =
   '请通过公司官网联系企业服务团队，预约 30 分钟企业 AI 落地体检。预约时可提供行业、团队规模和主要业务场景。';
 

@@ -1,6 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, List } from 'lucide-react';
-import { baseRow, belongs, platformNames, workspace } from '../core/creative';
+import { currentScope, assertCurrent, registerLeaveGuard } from '../core/project';
+import { commit, markPlanPublished } from '../db/creative';
+import {
+  baseRow,
+  belongs,
+  platformNames,
+  workspace,
+  canSchedule,
+  beginWriting,
+} from '../core/creative';
 import {
   checkConflicts,
   localDay,
@@ -24,6 +33,8 @@ type Suggestion = Pick<PlanEntry, 'title' | 'platformMode' | 'goal' | 'sourceIds
   slot: number;
 };
 type Preview = {
+  previewId: string;
+  inputs: Record<string, unknown>;
   suggestions: Suggestion[];
   before: PlanEntry[];
   plan: CreationPlan;
@@ -54,7 +65,11 @@ function Platform({
   return (
     <label>
       平台
-      <select disabled={disabled} value={value} onChange={(e) => onChange(e.target.value as ContentPlatformMode)}>
+      <select
+        disabled={disabled}
+        value={value}
+        onChange={(e) => onChange(e.target.value as ContentPlatformMode)}
+      >
         {Object.entries(platformNames).map(([key, title]) => (
           <option key={key} value={key}>
             {title}
@@ -75,7 +90,10 @@ function localEntries(ctx: CreativeContext) {
 
 function confirmDay(ctx: CreativeContext, date: string, currentId?: string) {
   const booked = checkConflicts(ctx.rows.planEntries, date, currentId);
-  return !booked.length || confirm(date + ' 已有 ' + booked.length + ' 项安排，是否保留原安排并在同日新增一项？');
+  return (
+    !booked.length ||
+    confirm(date + ' 已有 ' + booked.length + ' 项安排，是否保留原安排并在同日新增一项？')
+  );
 }
 
 // Check the exact conflict set shown to the user again within the transaction.
@@ -84,6 +102,7 @@ function verifyDay(ctx: CreativeContext, current: PlanEntry[], date: string, id?
 }
 
 export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
+  const scope = currentScope();
   const [date, setDate] = useState(localDay);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -92,8 +111,10 @@ export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
     if (!ctx.enabled || saving || ctx.busy) return;
     setSaving(true);
     try {
+      if (!canSchedule(topic)) return ctx.toast('请先收藏该候选选题');
       if (!confirmDay(ctx, date)) return;
-      const { title, goal, platformMode, sourceIds, strategyIds, kbId, kbRevision } = topic;
+      const { title, platformMode, sourceIds, strategyIds, kbId, kbRevision } = topic;
+      const goal = topic.goal.trim() || '待补充';
       const plan: CreationPlan = {
         ...baseRow(ctx.mode),
         startDate: date,
@@ -103,22 +124,36 @@ export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
         platformMode,
         strategyIds,
       };
-      await db.transaction(
-        'rw',
-        db.topicItems,
-        db.creationPlans,
-        db.planEntries,
-        db.sourceItems,
-        db.writingStrategies,
+      await commit(
+        scope,
+        [
+          db.topicItems,
+          db.creationPlans,
+          db.planEntries,
+          db.sourceItems,
+          db.writingStrategies,
+          db.projectMaterials,
+        ],
         async () => {
           const found = await db.topicItems.get(topic.id);
           if (
             !found ||
             !belongs(found, ctx.mode) ||
-            found.status === 'ARCHIVED' ||
+            !canSchedule(found) ||
+            found.revision !== topic.revision ||
             found.updatedAt !== topic.updatedAt
           )
             throw Error('选题已变更，请重新选择');
+          if (found.materialId) {
+            const material = await db.projectMaterials.get(found.materialId);
+            if (
+              !material ||
+              material.workspaceId !== scope.workspaceId ||
+              material.targetId !== found.id ||
+              material.kind !== 'TOPIC'
+            )
+              throw Error('选题来源已改变，请重新选择');
+          }
           const sources = await db.sourceItems.bulkGet(sourceIds);
           const rules = await db.writingStrategies.bulkGet(strategyIds);
           if ([...sources, ...rules].some((item) => !item || !belongs(item, ctx.mode)))
@@ -134,6 +169,7 @@ export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
             date,
             status: 'TODO',
             topicId: topic.id,
+            parentMaterialIds: found.materialId ? [found.materialId] : [],
             title,
             goal,
             platformMode,
@@ -142,10 +178,11 @@ export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
             kbId,
             kbRevision,
           });
-        }
+        },
       );
       sessionStorage.setItem(calendarKey(ctx), date);
       await ctx.refresh();
+      assertCurrent(scope);
       ctx.toast('已加入 ' + date + ' 的创作计划');
       ctx.go('plan');
     } catch (e) {
@@ -172,13 +209,19 @@ export function AddToPlan({ ctx, topic }: Props & { topic: Topic }) {
       </button>
     </div>
   ) : (
-    <button className="secondary" disabled={!ctx.enabled || ctx.busy} onClick={() => setOpen(true)}>
+    <button
+      className="secondary"
+      title={canSchedule(topic) ? undefined : '请先收藏该候选选题'}
+      disabled={!ctx.enabled || ctx.busy || !canSchedule(topic)}
+      onClick={() => setOpen(true)}
+    >
       加入计划
     </button>
   );
 }
 
 export function Planning({ ctx }: Props) {
+  const scope = currentScope();
   const [startDate, setStart] = useState(() => storedStart(ctx));
   const [frequency, setFrequency] = useState(3);
   const [goal, setGoal] = useState('专业影响力');
@@ -193,13 +236,19 @@ export function Planning({ ctx }: Props) {
   const [error, setError] = useState('');
   const dates = weekDates(startDate);
   const entries = ctx.rows.planEntries.filter((row) => dates.includes(row.date));
-  const savedTopics = ctx.rows.topicItems.filter((topic) => topic.status === 'SAVED');
+  const savedTopics = ctx.rows.topicItems.filter(
+    (topic) => belongs(topic, ctx.mode) && canSchedule(topic),
+  );
+  useEffect(
+    () => registerLeaveGuard(() => !preview || confirm('计划尚未保存，放弃预览并切换？')),
+    [preview],
+  );
   const locked = working || ctx.busy || Boolean(preview);
   const readOnly = locked || !ctx.enabled;
   const selectedEntries = entries.filter((row) => replaceable(row) && replaceIds.includes(row.id));
   const count = selectedEntries.length || frequency;
   const availableSlots = openSlots(dates, entries, replaceIds).filter(
-    (slot) => !selectedEntries.length || selectedEntries.some((row) => row.date === dates[slot])
+    (slot) => !selectedEntries.length || selectedEntries.some((row) => row.date === dates[slot]),
   );
 
   function changeWeek(date: string) {
@@ -222,7 +271,8 @@ export function Planning({ ctx }: Props) {
     setError('');
     setWorking(true);
     try {
-      if (availableSlots.length < count) throw Error('本周空闲日期不足，请减少篇数或勾选待创作项进行替换');
+      if (availableSlots.length < count)
+        throw Error('本周空闲日期不足，请减少篇数或勾选待创作项进行替换');
       const inputs = {
         startDate,
         frequency: count,
@@ -233,7 +283,9 @@ export function Planning({ ctx }: Props) {
         topicIds,
         strategyIds,
       };
-      const { entries: suggestions }: { entries: Suggestion[] } = await ctx.run('planGenerate', inputs);
+      const { entries: suggestions, previewId }: { entries: Suggestion[]; previewId: string } =
+        await ctx.run('planGenerate', inputs);
+      assertCurrent(scope);
       if (!Array.isArray(suggestions) || suggestions.some((row) => !availableSlots.includes(row.slot)))
         throw Error('模型未按可用日期返回计划，请重试');
       replacementIds(dates, suggestions, count, entries, entries, replaceIds);
@@ -248,6 +300,8 @@ export function Planning({ ctx }: Props) {
         strategyIds,
       };
       setPreview({
+        previewId,
+        inputs,
         before: entries,
         plan,
         suggestions: [...suggestions].sort((a, b) => a.slot - b.slot),
@@ -272,35 +326,88 @@ export function Planning({ ctx }: Props) {
       const { suggestions, plan, before, replaceIds, kbId, kbRevision } = preview;
       if (!belongs(plan, ctx.mode) || kbId !== ctx.kb?.id || kbRevision !== ctx.kb?.updatedAt)
         throw Error('知识库版本已变化，请重新生成');
-      await db.transaction(
-        'rw',
-        db.creationPlans,
-        db.planEntries,
-        db.topicItems,
-        db.sourceItems,
-        db.writingStrategies,
+      const {
+        parentMaterialIds,
+        parentGrantDigests,
+      }: Pick<PlanEntry, 'parentMaterialIds' | 'parentGrantDigests'> = await ctx.run('planCheck', {
+        ...preview.inputs,
+        previewId: preview.previewId,
+      });
+      await commit(
+        scope,
+        [
+          db.creationPlans,
+          db.planEntries,
+          db.topicItems,
+          db.sourceItems,
+          db.writingStrategies,
+          db.projectMaterials,
+        ],
         async () => {
           const current = await localEntries(ctx);
-          const remove = replacementIds(dates, suggestions, plan.frequency, before, current, replaceIds);
+          const remove = replacementIds(
+            dates,
+            suggestions,
+            plan.frequency,
+            before,
+            current,
+            replaceIds,
+          );
           const items: PlanEntry[] = [];
+          for (const t of preview.topics) {
+            const fresh = await db.topicItems.get(t.id);
+            if (
+              !fresh ||
+              !belongs(fresh, ctx.mode) ||
+              !canSchedule(fresh) ||
+              fresh.updatedAt !== t.updatedAt ||
+              fresh.revision !== t.revision
+            )
+              throw Error('选题已变化，请重新选择');
+            if (fresh.materialId) {
+              const m = await db.projectMaterials.get(fresh.materialId);
+              if (
+                !m ||
+                m.workspaceId !== scope.workspaceId ||
+                m.entityMode !== scope.entityMode ||
+                m.kind !== 'TOPIC' ||
+                m.targetId !== fresh.id ||
+                m.sourceState !== 'CURRENT' ||
+                m.restricted ||
+                !parentMaterialIds?.includes(m.id)
+              )
+                throw Error('导入选题来源已变化，请重新审核');
+            }
+          }
           for (const row of suggestions) {
             const topic = row.topicId ? await db.topicItems.get(row.topicId) : undefined;
             if (
               row.topicId !== null &&
               (!topic ||
                 !belongs(topic, ctx.mode) ||
-                topic.status !== 'SAVED' ||
+                !canSchedule(topic) ||
                 !preview.topics.some((old) => old.id === topic.id && old.updatedAt === topic.updatedAt))
             )
               throw Error('关联选题已变更，请重新选择');
             const sources = await db.sourceItems.bulkGet(row.sourceIds);
             if (
               sources.some(
-                (source) => !source || !belongs(source, ctx.mode) || !topic?.sourceIds.includes(source.id)
+                (source) =>
+                  !source || !belongs(source, ctx.mode) || !topic?.sourceIds.includes(source.id),
               )
             )
               throw Error('来源已失效，请重新选择');
+            if (
+              row.topicId &&
+              current.some(
+                (p) =>
+                  p.topicId === row.topicId && p.date === dates[row.slot] && !remove.includes(p.id),
+              )
+            )
+              throw Error('该选题已在当天计划中');
             items.push({
+              parentMaterialIds,
+              parentGrantDigests,
               ...baseRow(ctx.mode),
               date: dates[row.slot],
               title: row.title,
@@ -322,14 +429,14 @@ export function Planning({ ctx }: Props) {
                 !s ||
                 !belongs(s, ctx.mode) ||
                 !s.isEnabled ||
-                !preview.strategies.some((old) => old.id === s.id && old.revision === s.revision)
+                !preview.strategies.some((old) => old.id === s.id && old.revision === s.revision),
             )
           )
             throw Error('策略已更改，请重新生成');
           await db.creationPlans.add(plan);
           await db.planEntries.bulkDelete(remove);
           await db.planEntries.bulkAdd(items);
-        }
+        },
       );
       setPreview(null);
       setReplace([]);
@@ -395,8 +502,15 @@ export function Planning({ ctx }: Props) {
         </label>
         <fieldset className="cw-plan-options stack" disabled={readOnly}>
           <details>
-            <summary>收藏选题 · 已选 {topicIds.length} 项</summary>
-            {!savedTopics.length && <p className="muted">还没有收藏选题，可以直接策划常青主题。</p>}
+            <summary>可排期选题 · 已选 {topicIds.length} 项</summary>
+            {!savedTopics.length && (
+              <p className="muted">可使用已导入的选题、手工题及收藏候选，也可以直接策划常青主题。</p>
+            )}
+            {savedTopics.some((t) => t.kind === 'IMPORTED') && (
+              <p className="muted">
+                导入题可直接手工排期。模型排期只使用项目资料中已批准用于策划的摘录。
+              </p>
+            )}
             {savedTopics.map((topic) => (
               <label className="cw-plan-check" key={topic.id}>
                 <input
@@ -405,14 +519,18 @@ export function Planning({ ctx }: Props) {
                   checked={topicIds.includes(topic.id)}
                   onChange={(e) =>
                     setTopics(
-                      e.target.checked ? [...topicIds, topic.id] : topicIds.filter((id) => id !== topic.id)
+                      e.target.checked
+                        ? [...topicIds, topic.id]
+                        : topicIds.filter((id) => id !== topic.id),
                     )
                   }
                 />
+                {topic.kind === 'IMPORTED' ? '导入 · ' + (topic.externalNo || '') + ' ' : ''}
                 {topic.title}
-                {topic.kbId && (topic.kbId !== ctx.kb?.id || topic.kbRevision !== ctx.kb?.updatedAt) && (
-                  <span className="muted">来自其他知识库版本</span>
-                )}
+                {topic.kbId &&
+                  (topic.kbId !== ctx.kb?.id || topic.kbRevision !== ctx.kb?.updatedAt) && (
+                    <span className="muted">来自其他知识库版本</span>
+                  )}
               </label>
             ))}
           </details>
@@ -441,7 +559,7 @@ export function Planning({ ctx }: Props) {
             <h2>预览本次变更</h2>
             {preview.suggestions.map((row) => {
               const original = preview.before.find(
-                (entry) => entry.date === dates[row.slot] && preview.replaceIds.includes(entry.id)
+                (entry) => entry.date === dates[row.slot] && preview.replaceIds.includes(entry.id),
               );
               return (
                 <div className="cw-preview-item" key={row.slot}>
@@ -457,7 +575,11 @@ export function Planning({ ctx }: Props) {
               );
             })}
             <div className="row">
-              <button className="primary" disabled={!ctx.enabled || working || ctx.busy} onClick={savePreview}>
+              <button
+                className="primary"
+                disabled={!ctx.enabled || working || ctx.busy}
+                onClick={savePreview}
+              >
                 确认保存计划
               </button>
               <button
@@ -518,7 +640,8 @@ export function Planning({ ctx }: Props) {
             return (
               <section className="cw-day" key={day}>
                 <time dateTime={day} className={day === localDay() ? 'cw-today' : ''}>
-                  {day.slice(5)} · {new Date(day + 'T12:00:00').toLocaleDateString('zh-CN', { weekday: 'short' })}
+                  {day.slice(5)} ·{' '}
+                  {new Date(day + 'T12:00:00').toLocaleDateString('zh-CN', { weekday: 'short' })}
                 </time>
                 <div>
                   {!booked.length && <span className="muted">休息日</span>}
@@ -545,13 +668,18 @@ export function Planning({ ctx }: Props) {
   );
 }
 
-function origin(ctx: CreativeContext, row: Pick<Suggestion, 'sourceIds'> & { topicId?: string | null }) {
+function origin(
+  ctx: CreativeContext,
+  row: Pick<Suggestion, 'sourceIds'> & { topicId?: string | null },
+) {
   const sources = row.sourceIds.map(
-    (id) => ctx.rows.sourceItems.find((source) => source.id === id)?.title || '来源已移除'
+    (id) => ctx.rows.sourceItems.find((source) => source.id === id)?.title || '来源已移除',
   );
   if (sources.length) return '来源 · ' + sources.join('、');
   if (row.topicId)
-    return '选题 · ' + (ctx.rows.topicItems.find((topic) => topic.id === row.topicId)?.title || '已删除');
+    return (
+      '选题 · ' + (ctx.rows.topicItems.find((topic) => topic.id === row.topicId)?.title || '已删除')
+    );
   return '常青主题';
 }
 
@@ -569,44 +697,72 @@ function ScheduledEntry({
   onToggle: () => void;
   onChangeDate: (date: string) => void;
 }) {
+  const scope = currentScope();
   const [edit, setEdit] = useState(false);
   const [draft, setDraft] = useState(row);
   const [saving, setSaving] = useState(false);
   const disabled = saving || locked;
+  useEffect(() => registerLeaveGuard(() => !edit || confirm('计划修改尚未保存，放弃并切换？')), [edit]);
 
   async function update(next: PlanEntry | null) {
     if (disabled) return;
     setSaving(true);
     try {
+      if (!next && (row.workId || row.status === 'PUBLISHED'))
+        throw Error('已关联作品或已发布的计划不可删除');
       if (!next && !confirm('删除这项创作安排？已保存的文稿会保留。')) return;
       if (next && (!next.title.trim() || !next.goal.trim())) throw Error('请填写标题和目标');
       if (next && row.date !== next.date && !confirmDay(ctx, next.date, row.id)) return;
-      await db.transaction('rw', db.planEntries, db.sessions, db.draftAssets, async () => {
-        const entries = await localEntries(ctx);
-        verifySchedule(
-          [row],
-          entries.filter((item) => item.id === row.id)
-        );
-        if (next) {
-          if (next.date !== row.date) verifyDay(ctx, entries, next.date, row.id);
-          await db.planEntries.update(row.id, {
-            title: next.title.trim(),
-            date: next.date,
-            platformMode: next.platformMode,
-            goal: next.goal.trim(),
-            status: next.status,
-            updatedAt: Date.now(),
-          });
-        } else {
-          await db.sessions
-            .filter((s) => s.entityMode === ctx.mode && s.originPlanEntryId === row.id)
-            .modify({ originPlanEntryId: undefined });
-          await db.draftAssets
-            .filter((a) => a.entityType === ctx.mode && a.originPlanEntryId === row.id)
-            .modify({ originPlanEntryId: undefined });
-          await db.planEntries.delete(row.id);
-        }
-      });
+      await commit(
+        scope,
+        [db.planEntries, db.sessions, db.draftAssets, db.publicationFacts],
+        async () => {
+          const entries = await localEntries(ctx);
+          verifySchedule(
+            [row],
+            entries.filter((item) => item.id === row.id),
+          );
+          if (next) {
+            if (next.date !== row.date) verifyDay(ctx, entries, next.date, row.id);
+            if (
+              row.topicId &&
+              entries.some((e) => e.id !== row.id && e.topicId === row.topicId && e.date === next.date)
+            )
+              throw Error('该选题已在当天计划中');
+            if (row.status === 'PUBLISHED' && next.status !== 'PUBLISHED')
+              throw Error('请先在作品发布记录中核对实际发布状态');
+            if (row.status !== 'PUBLISHED' && next.status === 'PUBLISHED')
+              await markPlanPublished(scope, row);
+            await db.planEntries.update(row.id, {
+              revision: (row.revision ?? 0) + 1,
+              title: next.title.trim(),
+              date: next.date,
+              platformMode: next.platformMode,
+              goal: next.goal.trim(),
+              status: next.status,
+              updatedAt: Date.now(),
+            });
+          } else {
+            await db.sessions
+              .filter(
+                (s) =>
+                  s.workspaceId === scope.workspaceId &&
+                  s.entityMode === ctx.mode &&
+                  s.originPlanEntryId === row.id,
+              )
+              .modify({ originPlanEntryId: undefined });
+            await db.draftAssets
+              .filter(
+                (a) =>
+                  a.workspaceId === scope.workspaceId &&
+                  a.entityType === ctx.mode &&
+                  a.originPlanEntryId === row.id,
+              )
+              .modify({ originPlanEntryId: undefined });
+            await db.planEntries.delete(row.id);
+          }
+        },
+      );
       if (checked) onToggle();
       await ctx.refresh();
       setEdit(false);
@@ -683,7 +839,7 @@ function ScheduledEntry({
         )}
         <select
           aria-label="创作状态"
-          disabled={disabled}
+          disabled={disabled || row.status === 'PUBLISHED'}
           value={row.status}
           onChange={(e) => update({ ...row, status: e.target.value as PlanEntry['status'] })}
         >
@@ -693,13 +849,26 @@ function ScheduledEntry({
             </option>
           ))}
         </select>
-        <button className="primary" disabled={disabled} onClick={() => ctx.start(row)}>
+        <button className="primary" disabled={disabled} onClick={() => beginWriting(ctx, row)}>
           开始创作
         </button>
+        {ctx.mode === 'PERSONAL' && ctx.onProjectWrite && !row.parentMaterialIds?.length && (
+          <button
+            className="secondary"
+            disabled={disabled}
+            onClick={() => beginWriting(ctx, row, true)}
+          >
+            按项目创作
+          </button>
+        )}
         <button className="secondary" disabled={disabled} onClick={() => setEdit(true)}>
           编辑
         </button>
-        <button className="secondary" disabled={disabled} onClick={() => update(null)}>
+        <button
+          className="secondary"
+          disabled={disabled || !!row.workId || row.status === 'PUBLISHED'}
+          onClick={() => update(null)}
+        >
           删除
         </button>
       </div>

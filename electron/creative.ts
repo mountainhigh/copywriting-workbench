@@ -1,5 +1,6 @@
 import { clipboard, safeStorage, shell, type BrowserWindow } from 'electron';
-import { assemble, publicGuard, reader } from './context';
+import { assertCurrent, currentScope } from '../src/core/project';
+import { assemble, publicGuard, reader, type ProjectGrants } from './context';
 import { digest, review } from './review';
 import { instruction, tasks, validateOutput } from './contract';
 import { runSearch, searchUrl, TEST_SEARCH } from './search';
@@ -11,6 +12,7 @@ import type { EntityMode, KnowledgeBaseRecord, AppSettings } from '../src/types/
 type Host = {
   window(): BrowserWindow;
   license(): Promise<void>;
+  approvals(): Record<string, { grants?: ProjectGrants }>;
   settings(): Promise<Pick<AppSettings, 'apiBaseUrl' | 'modelName' | 'apiKey'>>;
   state(): { encryptedSearchKey?: string; knowledge: Record<string, KnowledgeBaseRecord> };
   persist(): Promise<void>;
@@ -26,24 +28,31 @@ const labels = {
 };
 export function creativeService(host: Host) {
   let verified = false;
+  let searchRevision = 0;
+  let preview: { id: string; snapshot: string; expires: number } | undefined;
   let mode: EntityMode = 'PERSONAL';
   const used = new Set<string>();
   return {
     scope(next: EntityMode) {
       if (!['PERSONAL', 'ENTERPRISE'].includes(next)) throw Error('主体无效');
-      if (next !== mode) for (const c of host.active.values()) c.abort();
+      preview = undefined;
+      for (const c of host.active.values()) c.abort();
       mode = next;
     },
     current: () => mode,
     status: () => ({ hasKey: !!host.state().encryptedSearchKey, verified }),
     async save() {
+      const scope = currentScope();
       await host.license();
       const key = (await clipboard.readText()).trim();
       if (!/^[a-zA-Z0-9_.-]{12,512}$/.test(key)) throw Error('请复制有效的 Brave 搜索密钥');
       if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error('系统加密暂不可用');
       const state = host.state(),
         previous = state.encryptedSearchKey;
-      state.encryptedSearchKey = (await safeStorage.encryptStringAsync(key)).toString('base64');
+      const encrypted = (await safeStorage.encryptStringAsync(key)).toString('base64');
+      assertCurrent(scope);
+      state.encryptedSearchKey = encrypted;
+      searchRevision++;
       verified = false;
       try {
         await host.persist();
@@ -53,8 +62,16 @@ export function creativeService(host: Host) {
       }
     },
     async open(url: string) {
+      const scope = currentScope();
+      await host.license();
       const target = safeUrl(url);
       if (!target) throw Error('来源链接不安全');
+      await publicGuard(
+        reader(host.window().webContents),
+        host.state().knowledge,
+        decodeURIComponent(target),
+      );
+      assertCurrent(scope);
       await shell.openExternal(target);
     },
     async task(req: TaskRequest) {
@@ -62,6 +79,11 @@ export function creativeService(host: Host) {
       if (
         !req ||
         req.mode !== mode ||
+        !req.scope ||
+        req.scope.entityMode !== mode ||
+        Object.keys(req).some(
+          (k) => !['scope', 'mode', 'task', 'requestId', 'input', 'kbId', 'kbRevision'].includes(k),
+        ) ||
         typeof req.requestId !== 'string' ||
         !/^[\da-f-]{36}$/i.test(req.requestId) ||
         used.has(req.requestId) ||
@@ -70,7 +92,37 @@ export function creativeService(host: Host) {
         typeof req.input !== 'object'
       )
         throw Error('重复请求或工作区已变化，请重试');
+      const scope = req.scope;
+      assertCurrent(scope);
       const { task, requestId, input } = req;
+      const modelTask = task === 'planCheck' ? 'planGenerate' : task;
+      const keys: Record<string, string[]> = {
+        search: ['provider', 'range', 'query', 'refresh'],
+        searchTest: ['provider'],
+        interviewFollowup: ['interviewId', 'revision'],
+        interviewOrganize: ['interviewId', 'revision'],
+        styleBuild: ['interviewId', 'revision'],
+        topicGenerate: ['platformMode', 'goal', 'sourceIds', 'strategyIds', 'userBrief'],
+        planGenerate: [
+          'platformMode',
+          'goal',
+          'startDate',
+          'frequency',
+          'availableSlots',
+          'preference',
+          'topicIds',
+          'strategyIds',
+        ],
+        contentAnalyze: ['inputTitle', 'inputText', 'inputUrl', 'userMetrics'],
+      };
+      if (
+        !Object.hasOwn(keys, modelTask) ||
+        Array.isArray(input) ||
+        Object.keys(input).some(
+          (k) => !keys[modelTask].includes(k) && !(k === 'previewId' && task === 'planCheck'),
+        )
+      )
+        throw Error('任务参数无效');
       const controller = new AbortController(),
         signal = controller.signal;
       host.active.set(requestId, controller);
@@ -80,6 +132,7 @@ export function creativeService(host: Host) {
       async function check() {
         await host.license();
         if (signal.aborted || mode !== req.mode) throw Error('已取消或工作区已变化');
+        assertCurrent(scope);
       }
       try {
         if (task === 'search' || task === 'searchTest') {
@@ -87,7 +140,9 @@ export function creativeService(host: Host) {
           const data = (test ? { ...TEST_SEARCH, provider: input.provider } : input) as SearchInput;
           const url = searchUrl(data);
           await publicGuard(get, state.knowledge, data.query);
+          const version = searchRevision;
           const cipher = state.encryptedSearchKey;
+          await check();
           if (data.provider === 'brave' && (!cipher || (!test && !verified)))
             throw Error('请先在设置配置并测试 Brave 搜索密钥');
           await review(
@@ -108,29 +163,78 @@ export function creativeService(host: Host) {
               throw Error('无法解密，请重新保存搜索密钥');
             }
           }
-          const result = await runSearch(data, mode, key, signal, url);
+          await check();
+          if (version !== searchRevision) throw Error('搜索配置已变化，请重试');
+          const result = await runSearch(data, mode, key, signal, url, version);
+          if (version !== searchRevision) throw Error('搜索配置已变化，请重试');
           await check();
           if (test && data.provider === 'brave' && cipher === state.encryptedSearchKey)
             verified = result.items.length > 0;
           return result;
         }
-        if (!Object.hasOwn(tasks, task)) throw Error('任务类型无效');
-        const name = task as keyof typeof tasks;
+        if (!Object.hasOwn(tasks, modelTask)) throw Error('任务类型无效');
+        const name = modelTask as keyof typeof tasks;
         const settings = await host.settings();
-        const data = await assemble(req, get, state.knowledge);
-        await publicGuard(get, state.knowledge, JSON.stringify(data));
+        const build = () =>
+          assemble(
+            { ...req, task: modelTask },
+            get,
+            host.state().knowledge,
+            host.approvals()[scope.workspaceId]?.grants,
+          );
+        const data = await build();
+        // Bind approvals and their versions to the local review, not to model input.
+        const allowed: string[] = [];
+        const excerpts: Record<string, string> = {};
+        const parentGrantDigests: Record<string, string> = {};
+        const payload =
+          'topics' in data
+            ? {
+                ...data,
+                topics: data.topics.map((t) => {
+                  if (t.approval) {
+                    allowed.push(t.approval.id);
+                    excerpts[t.approval.id] = t.title;
+                    parentGrantDigests[t.approval.id] = t.approval.digest;
+                  }
+                  const { approval, ...projection } = t;
+                  return projection;
+                }),
+              }
+            : data;
+        const snapshot = digest({ scope, settings, name, data });
+        const guard = async () => {
+          if (allowed.length) await publicGuard(get, host.state().knowledge, JSON.stringify(input));
+          await publicGuard(get, host.state().knowledge, JSON.stringify(payload), allowed, excerpts);
+          await check();
+        };
+        await guard();
+        if (task === 'planCheck') {
+          if (
+            !preview ||
+            preview.id !== input.previewId ||
+            preview.snapshot !== snapshot ||
+            preview.expires < Date.now()
+          )
+            throw Error('计划预览已过期或引用已更改，请重新生成');
+          preview = undefined;
+          return { parentMaterialIds: allowed, parentGrantDigests };
+        }
+        if (Array.from(JSON.stringify(payload)).length > 16000)
+          throw Error('外发材料超过 16000 字符，请缩减材料后重试');
         const messages = [
           { role: 'system' as const, content: instruction(name) },
-          { role: 'user' as const, content: JSON.stringify(data) },
+          { role: 'user' as const, content: JSON.stringify(payload) },
         ];
         const validate = async () => {
           await check();
-          await publicGuard(get, state.knowledge, JSON.stringify(data));
+          await guard();
           if (
             digest(settings) !== digest(await host.settings()) ||
-            digest(data) !== digest(await assemble(req, get, state.knowledge))
+            digest(data) !== digest(await build())
           )
             throw Error('资料或接收方已变化，请重新审核');
+          await check();
         };
         await review(
           host.window(),
@@ -158,7 +262,12 @@ export function creativeService(host: Host) {
         );
         if (timeout.aborted) throw Error('模型响应超时，请重试');
         await validate();
-        return validateOutput(name, output, data);
+        const result = validateOutput(name, output, data);
+        if (name === 'planGenerate') {
+          preview = { id: requestId, snapshot, expires: Date.now() + 10 * 60_000 };
+          return { ...result, previewId: requestId };
+        }
+        return result;
       } finally {
         host.active.delete(requestId);
       }

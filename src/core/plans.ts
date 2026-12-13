@@ -33,12 +33,14 @@ type Scheduled = {
   date: string;
   status: string;
   sessionId?: string;
+  workId?: string;
+  revision?: number;
   draftAssetId?: string;
   updatedAt: number;
 };
 
 export function replaceable(entry: Scheduled) {
-  return entry.status === 'TODO' && !entry.draftAssetId && !entry.sessionId;
+  return entry.status === 'TODO' && !entry.draftAssetId && !entry.sessionId && !entry.workId;
 }
 
 export function openSlots(dates: string[], entries: Scheduled[], replaceIds: string[]) {
@@ -57,7 +59,7 @@ export function replacementIds(
   frequency: number,
   before: Scheduled[],
   current: Scheduled[],
-  selected: string[]
+  selected: string[],
 ): string[] {
   if (
     dates.length !== 7 ||
@@ -97,9 +99,11 @@ export function verifySchedule(expected: Scheduled[], actual: Scheduled[]) {
             a.updatedAt === b.updatedAt &&
             a.date === b.date &&
             a.status === b.status &&
+            a.revision === b.revision &&
+            a.workId === b.workId &&
             a.sessionId === b.sessionId &&
-            a.draftAssetId === b.draftAssetId
-        )
+            a.draftAssetId === b.draftAssetId,
+        ),
     )
   )
     throw Error('计划已更改，请重新检查日期后确认');
@@ -117,7 +121,9 @@ export function methodFromAnalysis(result: ContentAnalysis) {
   return {
     kind: 'CONTENT_METHOD' as const,
     name: '创作方法 · ' + new Date(result.createdAt).toLocaleDateString(),
-    rules: result.reuseRules.length ? result.reuseRules : result.sections.map((section) => section.method),
+    rules: result.reuseRules.length
+      ? result.reuseRules
+      : result.sections.map((section) => section.method),
     avoid: result.avoid,
     sourceAnalysisId: result.id,
   };

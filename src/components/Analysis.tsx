@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { currentScope, assertCurrent, registerLeaveGuard } from '../core/project';
+import { commit } from '../db/creative';
+import { useEffect, useState } from 'react';
 import { FileUp, ListChecks } from 'lucide-react';
 import { baseRow } from '../core/creative';
 import { checkArticle, methodFromAnalysis } from '../core/plans';
@@ -9,6 +11,7 @@ import { StrategyEditor } from './Strategies';
 import './Planning.css';
 
 export function Analysis({ ctx }: { ctx: CreativeContext }) {
+  const scope = currentScope();
   const [inputTitle, setTitle] = useState('');
   const [inputText, setText] = useState('');
   const [inputUrl, setUrl] = useState('');
@@ -18,6 +21,16 @@ export function Analysis({ ctx }: { ctx: CreativeContext }) {
   const [working, setWorking] = useState(false);
   const { contentAnalyses } = ctx.rows;
   const result = contentAnalyses.find((row) => row.id === selected) ?? contentAnalyses[0];
+  useEffect(
+    () =>
+      registerLeaveGuard(
+        () =>
+          !inputText.trim() ||
+          result?.inputText === inputText.trim() ||
+          confirm('作品内容尚未保存，放弃并切换？'),
+      ),
+    [inputText, result],
+  );
   const locked = !ctx.enabled || ctx.busy || working;
 
   async function pick() {
@@ -26,6 +39,7 @@ export function Analysis({ ctx }: { ctx: CreativeContext }) {
     setWorking(true);
     try {
       const doc = await window.electronAPI?.pickDocument();
+      assertCurrent(scope);
       if (!doc || (inputText.trim() && !confirm('用导入文档替换当前正文？'))) return;
       setText(doc.text);
       setTitle(doc.name.replace(/\.[^.]+$/, ''));
@@ -53,6 +67,7 @@ export function Analysis({ ctx }: { ctx: CreativeContext }) {
         userMetrics: userMetrics.trim(),
       };
       const output = await ctx.run('contentAnalyze', inputs);
+      assertCurrent(scope);
       const row: ContentAnalysis = {
         ...baseRow(ctx.mode),
         ...inputs,
@@ -62,7 +77,7 @@ export function Analysis({ ctx }: { ctx: CreativeContext }) {
         reuseRules: output.reuseRules,
         avoid: output.avoid,
       };
-      await db.contentAnalyses.add(row);
+      await commit(scope, [db.contentAnalyses], () => db.contentAnalyses.add(row));
       setSelected(row.id);
       await ctx.refresh();
       ctx.toast('拆解已保存，请审核可复用的方法');
@@ -175,13 +190,23 @@ export function Analysis({ ctx }: { ctx: CreativeContext }) {
 }
 
 function MethodEditor({ ctx, result }: { ctx: CreativeContext; result: ContentAnalysis }) {
+  const scope = currentScope();
   const saved = async (strategy: Strategy) => {
     try {
-      const changed = await db.contentAnalyses
-        .where('id')
-        .equals(result.id)
-        .filter((row) => row.workspaceId === strategy.workspaceId && row.entityMode === strategy.entityMode)
-        .modify({ status: 'SAVED', strategyId: strategy.id, updatedAt: Date.now() });
+      const changed = await commit(scope, [db.contentAnalyses], () =>
+        db.contentAnalyses
+          .where('id')
+          .equals(result.id)
+          .filter(
+            (row) => row.workspaceId === strategy.workspaceId && row.entityMode === strategy.entityMode,
+          )
+          .modify({
+            status: 'SAVED',
+            strategyId: strategy.id,
+            revision: (result.revision ?? 0) + 1,
+            updatedAt: Date.now(),
+          }),
+      );
       if (!changed) throw Error('找不到原始拆解记录');
       await ctx.refresh();
     } catch {

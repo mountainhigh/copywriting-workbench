@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { currentScope, assertCurrent, registerLeaveGuard } from '../core/project';
+import { commit } from '../db/creative';
+import { useEffect, useState } from 'react';
 import { baseRow, belongs } from '../core/creative';
 import { skillMarkdown } from '../core/interview';
 import type { CreativeContext, Strategy } from '../types/creative';
@@ -19,6 +21,7 @@ export function StrategyEditor({
   seed,
   onSaved,
 }: Props & { seed: Seed; onSaved?: (s: Strategy) => void }) {
+  const scope = currentScope();
   const [name, setName] = useState(seed.name),
     [rules, setRules] = useState(seed.rules.join('\n')),
     [avoid, setAvoid] = useState(seed.avoid.join('\n'));
@@ -26,7 +29,18 @@ export function StrategyEditor({
   const [saved, setSaved] = useState('');
   const value = { name: name.trim(), rules: lines(rules), avoid: lines(avoid) };
   const fingerprint = JSON.stringify(value);
+  useEffect(
+    () =>
+      registerLeaveGuard(
+        () =>
+          fingerprint === saved ||
+          (name === seed.name && rules === seed.rules.join('\n') && avoid === seed.avoid.join('\n')) ||
+          confirm('规则尚未保存，放弃并切换？'),
+      ),
+    [fingerprint, saved, seed],
+  );
   async function save() {
+    if (!ctx.enabled || ctx.busy || saving) return;
     if (!value.name || !value.rules.length) return ctx.toast('请补充名称和规则');
     if (/\bL\s*[23]|私有管理库|sk-[\w-]{12,}/i.test(fingerprint))
       return ctx.toast('规则含受限标记，请移除敏感内容');
@@ -40,9 +54,21 @@ export function StrategyEditor({
         revision: 1,
         isEnabled: true,
       };
-      await db.writingStrategies.add(row);
+      await commit(scope, [db.writingStrategies, db.knowledgeBases, db.contentAnalyses], async () => {
+        if (row.sourceAnalysisId) {
+          const source = await db.contentAnalyses.get(row.sourceAnalysisId);
+          if (!source || !belongs(source, ctx.mode)) throw Error('原作品已变化');
+        }
+        if (row.kbId) {
+          const kb = await db.knowledgeBases.get(row.kbId);
+          if (kb?.workspaceId !== scope.workspaceId || !kb.reviewed || kb.updatedAt !== row.kbRevision)
+            throw Error('档案已变化，请重新审核');
+        }
+        await db.writingStrategies.add(row);
+      });
       setSaved(fingerprint);
       await ctx.refresh();
+      assertCurrent(scope);
       onSaved?.(row);
       ctx.toast('策略已保存，可在创作时选用');
     } catch (e) {
@@ -101,25 +127,24 @@ export function StrategyPicker({
           <input
             type="checkbox"
             checked={value.includes(s.id)}
-            disabled={ctx.busy || (value.length >= 2 && !value.includes(s.id))}
+            disabled={
+              ctx.busy ||
+              (!value.includes(s.id) && !!old(s, ctx)) ||
+              (value.length >= 2 && !value.includes(s.id))
+            }
             onChange={(e) => {
-              if (
-                e.target.checked &&
-                old(s, ctx) &&
-                !confirm('此规则来自其他知识库版本，确认继续使用？可在访谈页重新生成。')
-              )
-                return;
               onChange(e.target.checked ? [...value, s.id] : value.filter((id) => id !== s.id));
             }}
           />
           {s.name}
-          {old(s, ctx) ? ' · 旧版' : ''}
+          {old(s, ctx) ? ' · 旧版，请挂载对应档案或重新提炼' : ''}
         </label>
       ))}
     </details>
   );
 }
 export function Strategies({ ctx }: Props) {
+  const scope = currentScope();
   const [editing, setEditing] = useState('');
   return (
     <div className="stack">
@@ -160,12 +185,21 @@ export function Strategies({ ctx }: Props) {
               className="secondary"
               disabled={!ctx.enabled}
               onClick={async () => {
-                await db.writingStrategies.update(s.id, {
-                  isEnabled: !s.isEnabled,
-                  updatedAt: Date.now(),
-                  revision: s.revision + 1,
-                });
-                await ctx.refresh();
+                try {
+                  await commit(scope, [db.writingStrategies], async () => {
+                    const stored = await db.writingStrategies.get(s.id);
+                    if (!stored || !belongs(stored, ctx.mode) || stored.revision !== s.revision)
+                      throw Error('策略已变化');
+                    await db.writingStrategies.update(s.id, {
+                      isEnabled: !s.isEnabled,
+                      updatedAt: Date.now(),
+                      revision: s.revision + 1,
+                    });
+                  });
+                  await ctx.refresh();
+                } catch (e) {
+                  ctx.toast((e as Error).message);
+                }
               }}
             >
               {s.isEnabled ? '停用' : '启用'}

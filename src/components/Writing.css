@@ -1,0 +1,98 @@
+.pw .pw-wrap {
+  padding: 24px;
+  max-width: 1480px;
+  margin: auto;
+}
+.pw fieldset {
+  min-inline-size: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.pw .pw-editor,
+.pw .pw-policy {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+}
+.pw .pw-editor {
+  grid-template-columns: minmax(188px, 22%) minmax(330px, 1fr) minmax(240px, 28%);
+}
+.pw .pw-policy {
+  grid-template-columns: minmax(180px, 27%) minmax(0, 1fr);
+}
+.pw .pw-editor > .stack {
+  min-width: 0;
+}
+.pw .panel {
+  padding: 17px;
+}
+.pw summary {
+  cursor: pointer;
+  color: #234267;
+  font-weight: 600;
+}
+.pw details[open] > summary {
+  margin-bottom: 10px;
+}
+.pw .pw-entry {
+  border-top: 1px solid #e6ecf3;
+  padding: 14px 0;
+}
+.pw .pw-list {
+  display: grid;
+  gap: 9px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 4px;
+}
+.pw pre {
+  margin: 8px 0;
+  max-height: 240px;
+  overflow: auto;
+  background: #f3f7fa;
+  font: inherit;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  padding: 14px;
+}
+.pw input[type='number'] {
+  width: 88px;
+}
+.pw input[type='checkbox'] {
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+.pw .pw-notice {
+  position: sticky;
+  top: 0;
+  background: #f5f7fb;
+  padding-block: 3px;
+  z-index: 1;
+}
+.pw .pw-notice:has([role='alert']) {
+  color: #943c17;
+}
+.pw .pw-score {
+  border-bottom: 1px solid #e6ecf3;
+  padding-bottom: 10px;
+}
+.pw input:not([type='checkbox']),
+.pw select {
+  max-width: 100%;
+  min-width: 0;
+}
+@media (max-width: 1120px) {
+  .pw .pw-wrap {
+    padding: 15px;
+  }
+  .pw .panel {
+    padding: 13px;
+  }
+  .pw .pw-editor {
+    gap: 10px;
+    grid-template-columns: 190px minmax(315px, 1fr) 230px;
+  }
+}

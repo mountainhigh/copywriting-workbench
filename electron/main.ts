@@ -1,3 +1,16 @@
+import {
+  assertCurrent,
+  currentScope,
+  defaultId,
+  defaults,
+  enterScope,
+  projectName,
+  type Project,
+} from '../src/core/project';
+import type { EntityMode } from '../src/types/workbench';
+import { registerDirectory } from './directory';
+import { registerWriting } from './writing';
+import { prepareUpgrade, projectStorage, writeNewFile, type PendingEdit } from './projects';
 import { installMacMenu } from './mac';
 import { deviceFromOutput } from './device';
 import { normalizeShortcut } from '../src/core/shortcut';
@@ -27,10 +40,7 @@ import { fileURLToPath } from 'node:url';
 // @ts-ignore The verifier is intentionally a standalone .mjs module.
 import { PRODUCT, verifyLicense } from '../starter-core/license/verify.mjs';
 import { parseKnowledgeBase } from '../src/core/kbParser';
-import {
-  buildEnterpriseSkillPrompt,
-  buildWorkbenchSystemPrompt,
-} from '../src/core/prompts';
+import { buildEnterpriseSkillPrompt, buildWorkbenchSystemPrompt } from '../src/core/prompts';
 import { streamChatCompletion } from '../src/core/llmClient';
 import {
   DEFAULT_API_BASE_URL,
@@ -67,19 +77,25 @@ const activeRequests = new Map<string, AbortController>();
 const lockedSessions = new Set<string>();
 const reviewedDocumentPreviews = new Map<string, number>();
 type State = {
+  schemaVersion?: number;
+  projectRegistry: Project[];
+  approvals: Record<string, any>;
+  directoryBindings: Record<string, any>;
+  projectEdits?: Record<string, string>;
+  pendingOp?: PendingEdit;
   settings?: Omit<SettingsUpdate, 'apiKey'>;
   encryptedKey?: string;
   keyEndpoint?: string;
   knowledge: Record<string, KnowledgeBaseRecord>;
   sessions: Record<string, ScopedSession>;
-  history: Record<
-    string,
-    Array<{ role: 'user' | 'assistant'; content: string }>
-  >;
+  history: Record<string, Array<{ role: 'user' | 'assistant'; content: string }>>;
   historyEndpoint?: Record<string, string>;
   encryptedSearchKey?: string;
 };
 let state: State = {
+  projectRegistry: defaults(),
+  directoryBindings: {},
+  approvals: {},
   knowledge: {},
   sessions: {},
   history: {},
@@ -89,8 +105,7 @@ let decryptedApiKey = '';
 let keyUnlockPromise: Promise<void> | undefined;
 let settingsSaveBusy = false;
 let persistenceQueue: Promise<void> = Promise.resolve();
-const dataFile = () =>
-  path.join(app.getPath('userData'), 'workbench-private.json');
+const dataFile = () => path.join(app.getPath('userData'), 'workbench-private.json');
 const licenseFile = () => path.join(app.getPath('userData'), 'license.json');
 const atomicJson = async (file: string, data: unknown) => {
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -114,8 +129,7 @@ async function loadState() {
     const raw = JSON.parse(await fs.readFile(dataFile(), 'utf8'));
     const rawSettings = raw?.settings ?? {};
     const settings: State['settings'] = {
-      apiBaseUrl:
-        safeBaseUrl(rawSettings.apiBaseUrl) ?? DEFAULT_SETTINGS.apiBaseUrl,
+      apiBaseUrl: safeBaseUrl(rawSettings.apiBaseUrl) ?? DEFAULT_SETTINGS.apiBaseUrl,
       modelName:
         typeof rawSettings.modelName === 'string'
           ? rawSettings.modelName.slice(0, 120)
@@ -128,25 +142,26 @@ async function loadState() {
       launchAtLogin: Boolean(rawSettings.launchAtLogin),
     };
     state = {
+      schemaVersion: raw.schemaVersion,
+      projectRegistry: raw.projectRegistry ?? defaults(),
+      directoryBindings: raw.directoryBindings ?? {},
+      approvals: raw.approvals ?? {},
+      pendingOp: raw.pendingOp,
+      projectEdits: raw.projectEdits,
       settings,
-      encryptedKey:
-        typeof raw.encryptedKey === 'string' ? raw.encryptedKey : undefined,
-      keyEndpoint:
-        typeof raw.keyEndpoint === 'string' ? raw.keyEndpoint : undefined,
+      encryptedKey: typeof raw.encryptedKey === 'string' ? raw.encryptedKey : undefined,
+      keyEndpoint: typeof raw.keyEndpoint === 'string' ? raw.keyEndpoint : undefined,
       knowledge: sanitizeKnowledge(raw.knowledge),
       sessions: sanitizeSessions(raw.sessions),
       history: sanitizeHistory(raw.history),
       historyEndpoint: sanitizeHistoryEndpoints(raw.historyEndpoint),
       encryptedSearchKey:
-        typeof raw.encryptedSearchKey === 'string'
-          ? raw.encryptedSearchKey
-          : undefined,
+        typeof raw.encryptedSearchKey === 'string' ? raw.encryptedSearchKey : undefined,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
       throw Error('无法读取原配置，已停止启动以保留本机资料');
   }
-  void unlockApiKey();
 }
 async function unlockApiKey(): Promise<void> {
   if (!state.encryptedKey || decryptedApiKey) return;
@@ -156,33 +171,25 @@ async function unlockApiKey(): Promise<void> {
   keyUnlockPromise = (async () => {
     try {
       if (!(await safeStorage.isAsyncEncryptionAvailable())) return;
-      let decrypted = await safeStorage.decryptStringAsync(
-        Buffer.from(ciphertext, 'base64'),
-      );
+      let decrypted = await safeStorage.decryptStringAsync(Buffer.from(ciphertext, 'base64'));
       let storedCiphertext = ciphertext;
       if (decrypted.shouldReEncrypt) {
-        decrypted = await safeStorage.decryptStringAsync(
-          Buffer.from(ciphertext, 'base64'),
+        decrypted = await safeStorage.decryptStringAsync(Buffer.from(ciphertext, 'base64'));
+        const newCiphertext = (await safeStorage.encryptStringAsync(decrypted.result)).toString(
+          'base64',
         );
-        const newCiphertext = (
-          await safeStorage.encryptStringAsync(decrypted.result)
-        ).toString('base64');
         if (state.encryptedKey === ciphertext) {
           state.encryptedKey = newCiphertext;
           try {
             await persistState();
           } catch (error) {
-            if (state.encryptedKey === newCiphertext)
-              state.encryptedKey = ciphertext;
+            if (state.encryptedKey === newCiphertext) state.encryptedKey = ciphertext;
             throw error;
           }
           storedCiphertext = newCiphertext;
         }
       }
-      if (
-        state.encryptedKey === storedCiphertext &&
-        state.keyEndpoint === endpoint
-      )
+      if (state.encryptedKey === storedCiphertext && state.keyEndpoint === endpoint)
         decryptedApiKey = decrypted.result;
     } catch {
       // Temporary OS key-store failures must never erase or overwrite the ciphertext.
@@ -194,9 +201,7 @@ async function unlockApiKey(): Promise<void> {
   return keyUnlockPromise;
 }
 async function persistState(source: State = state) {
-  const write = persistenceQueue.then(() =>
-    atomicJson(dataFile(), JSON.parse(JSON.stringify(source))),
-  );
+  const write = persistenceQueue.then(() => atomicJson(dataFile(), JSON.parse(JSON.stringify(source))));
   persistenceQueue = write.catch(() => undefined);
   return write;
 }
@@ -221,26 +226,21 @@ function sanitizeKnowledge(input: any): Record<string, KnowledgeBaseRecord> {
       typeof v.l1PublicContent !== 'string' ||
       typeof v.l2InternalContent !== 'string' ||
       !v.dna ||
-      ![
-        'identity',
-        'coreAdvantage',
-        'targetAudience',
-        'toneAndStyle',
-        'forbiddenRules',
-      ].every((k) => typeof v.dna[k] === 'string')
+      !['identity', 'coreAdvantage', 'targetAudience', 'toneAndStyle', 'forbiddenRules'].every(
+        (k) => typeof v.dna[k] === 'string',
+      )
     )
       continue;
     result[id] = {
       id,
+      workspaceId: v.workspaceId ?? defaultId(v.entityType),
       name: v.name.slice(0, 300),
       fileName: v.fileName.slice(0, 300),
       entityType: v.entityType,
       rawContent: v.rawContent.slice(0, MAX_DOC_BYTES),
       l1PublicContent: v.l1PublicContent.slice(0, MAX_DOC_BYTES),
       l2InternalContent: v.l2InternalContent.slice(0, MAX_DOC_BYTES),
-      blockedCharCount: Number.isSafeInteger(v.blockedCharCount)
-        ? v.blockedCharCount
-        : 0,
+      blockedCharCount: Number.isSafeInteger(v.blockedCharCount) ? v.blockedCharCount : 0,
       dna: {
         identity: v.dna.identity,
         coreAdvantage: v.dna.coreAdvantage,
@@ -268,14 +268,13 @@ function sanitizeSessions(input: any): Record<string, ScopedSession> {
       continue;
     if (
       v.purpose === 'internal' &&
-      !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(
-        v.skill,
-      )
+      !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(v.skill)
     )
       continue;
     result[id] = {
       id,
       title: typeof v.title === 'string' ? v.title.slice(0, 200) : '新会话',
+      workspaceId: v.workspaceId ?? defaultId(v.entityMode),
       entityMode: v.entityMode,
       platformMode: v.platformMode,
       kbId: typeof v.kbId === 'string' ? v.kbId : undefined,
@@ -292,12 +291,7 @@ function sanitizeHistory(input: any): State['history'] {
   for (const [id, items] of Object.entries(input) as Array<[string, any]>)
     if (Array.isArray(items))
       result[id] = items
-        .filter(
-          (v) =>
-            v &&
-            ['user', 'assistant'].includes(v.role) &&
-            typeof v.content === 'string',
-        )
+        .filter((v) => v && ['user', 'assistant'].includes(v.role) && typeof v.content === 'string')
         .slice(-24)
         .map((v) => ({ role: v.role, content: v.content.slice(0, 60000) }));
   return result;
@@ -306,8 +300,7 @@ function sanitizeHistoryEndpoints(input: any): Record<string, string> {
   const result: Record<string, string> = {};
   if (!input || typeof input !== 'object') return result;
   for (const [id, value] of Object.entries(input))
-    if (typeof value === 'string' && safeBaseUrl(value))
-      result[id] = safeBaseUrl(value)!;
+    if (typeof value === 'string' && safeBaseUrl(value)) result[id] = safeBaseUrl(value)!;
   return result;
 }
 
@@ -317,12 +310,7 @@ async function deviceCode(): Promise<string> {
     if (process.platform === 'win32') {
       const { stdout } = await execFileAsync(
         'reg.exe',
-        [
-          'query',
-          'HKLM\\SOFTWARE\\Microsoft\\Cryptography',
-          '/v',
-          'MachineGuid',
-        ],
+        ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
         { windowsHide: true },
       );
       raw = stdout;
@@ -371,35 +359,23 @@ async function licenseStatus() {
 }
 function publishLicenseStatus(status: LicenseStatus) {
   clearTimeout(licenseTimer);
-  if (win && !win.isDestroyed())
-    win.webContents.send('license:changed', status);
-  if (!status.ok)
-    for (const controller of activeRequests.values()) controller.abort();
+  if (win && !win.isDestroyed()) win.webContents.send('license:changed', status);
+  if (!status.ok) for (const controller of activeRequests.values()) controller.abort();
   if (!status.ok || status.license.expiresAt === null) return;
   const delay = Math.max(25, status.license.expiresAt - Date.now() + 25);
-  licenseTimer = setTimeout(
-    refreshLicenseStatus,
-    Math.min(delay, 2_147_483_647),
-  );
+  licenseTimer = setTimeout(refreshLicenseStatus, Math.min(delay, 2_147_483_647));
   licenseTimer.unref();
 }
 function refreshLicenseStatus() {
   void licenseStatus().then(publishLicenseStatus);
 }
 function assertSender(event: Electron.IpcMainInvokeEvent) {
-  if (
-    !win ||
-    event.sender !== win.webContents ||
-    event.senderFrame !== win.webContents.mainFrame
-  )
+  if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
     throw new Error('请求来源无效');
   const url = event.senderFrame.url;
   if (app.isPackaged) {
     try {
-      if (
-        path.resolve(fileURLToPath(url)) !==
-        path.resolve(__dirname, '../dist/index.html')
-      )
+      if (path.resolve(fileURLToPath(url)) !== path.resolve(__dirname, '../dist/index.html'))
         throw new Error('invalid');
     } catch {
       throw new Error('仅允许当前应用页面访问此功能');
@@ -416,12 +392,21 @@ function assertSender(event: Electron.IpcMainInvokeEvent) {
     }
   }
 }
-function handle(
-  channel: string,
-  fn: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any,
-) {
+function handle(channel: string, fn: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => any) {
   ipcMain.handle(channel, (event, ...args) => {
     assertSender(event);
+    const scope = args.shift();
+    if (channel !== 'project:bootstrap') {
+      if (!ready || state.pendingOp) throw Error('资料升级或项目登记未完成，请重新启动');
+      assertCurrent(scope);
+      if (['writing:action', 'directory:action'].includes(channel) && scope.entityMode !== 'PERSONAL')
+        throw Error('仅限个人项目');
+      if (
+        state.directoryBindings[scope.workspaceId]?.pending &&
+        ['creative:task', 'writing:action', 'generation:start'].includes(channel)
+      )
+        throw Error('请先进入项目资料，恢复上次目录操作');
+    }
     return fn(event, ...args);
   });
 }
@@ -438,12 +423,10 @@ function normalizeBaseUrl(value: string) {
     u.search ||
     u.hash ||
     (u.protocol !== 'https:' &&
-      !(
-        u.protocol === 'http:' &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
-      ))
+      !(u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)))
   )
     throw new Error('模型服务必须使用 HTTPS（本机回环地址可使用 HTTP）');
+  if (u.href === REGISTER_KEY_URL) return DEFAULT_API_BASE_URL;
   return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
 }
 function getKey(): string {
@@ -458,15 +441,11 @@ function publicSettings(): ModelSettings {
     apiBaseUrl,
     modelName: state.settings?.modelName ?? DEFAULT_SETTINGS.modelName,
     hasKey: Boolean(decryptedApiKey && state.keyEndpoint === apiBaseUrl),
-    globalShortcut:
-      state.settings?.globalShortcut ?? DEFAULT_SETTINGS.globalShortcut,
+    globalShortcut: state.settings?.globalShortcut ?? DEFAULT_SETTINGS.globalShortcut,
     minimizeToTray: state.settings?.minimizeToTray ?? true,
     launchAtLogin: state.settings?.launchAtLogin ?? false,
     dataPath: app.getPath('userData'),
-    keyHint:
-      decryptedApiKey && state.keyEndpoint === apiBaseUrl
-        ? maskApiKey(decryptedApiKey)
-        : null,
+    keyHint: decryptedApiKey && state.keyEndpoint === apiBaseUrl ? maskApiKey(decryptedApiKey) : null,
   };
 }
 function showWorkbench() {
@@ -477,10 +456,7 @@ function showWorkbench() {
   win.focus();
 }
 
-function setShortcut(
-  shortcut: string,
-  previous = publicSettings().globalShortcut,
-) {
+function setShortcut(shortcut: string, previous = publicSettings().globalShortcut) {
   if (previous === shortcut && globalShortcut.isRegistered(previous)) return;
   if (
     !globalShortcut.register(shortcut, () => {
@@ -490,11 +466,7 @@ function setShortcut(
     })
   )
     throw new Error('快捷键不可用，请换一个组合键');
-  if (
-    previous &&
-    previous !== shortcut &&
-    globalShortcut.isRegistered(previous)
-  )
+  if (previous && previous !== shortcut && globalShortcut.isRegistered(previous))
     globalShortcut.unregister(previous);
 }
 
@@ -503,9 +475,7 @@ function setLoginLaunch(openAtLogin: boolean) {
   if (process.platform === 'win32') {
     const launcher = process.env.PORTABLE_EXECUTABLE_FILE;
     const executable =
-      launcher && path.isAbsolute(launcher) && /\.exe$/i.test(launcher)
-        ? launcher
-        : process.execPath;
+      launcher && path.isAbsolute(launcher) && /\.exe$/i.test(launcher) ? launcher : process.execPath;
     app.setLoginItemSettings({ openAtLogin, path: executable, args: [] });
   } else if (process.platform === 'darwin') {
     app.setLoginItemSettings({ openAtLogin });
@@ -515,6 +485,7 @@ function setLoginLaunch(openAtLogin: boolean) {
 const creative = creativeService({
   window: () => win!,
   state: () => state,
+  approvals: () => state.approvals,
   license: requireLicense,
   persist: persistState,
   active: activeRequests,
@@ -524,8 +495,258 @@ const creative = creativeService({
     return { apiBaseUrl, modelName, apiKey: getKey() };
   },
 });
+
+let ready = false;
+let changing = false;
+const runId = randomUUID();
+let sequence = 0;
+function invalidateRequests() {
+  for (const c of activeRequests.values()) c.abort();
+  reviewedDocumentPreviews.clear();
+}
+function switchProject(mode: EntityMode, id = defaultId(mode)) {
+  const project = state.projectRegistry.find((p) => p.id === id && p.entityMode === mode);
+  if (!project) throw Error('项目不存在或主体不匹配');
+  invalidateRequests();
+  const scope = { entityMode: mode, workspaceId: id, epoch: runId + '-' + ++sequence };
+  enterScope(scope);
+  creative.scope(mode);
+  return scope;
+}
+function validOwner(record: { workspaceId?: string } | undefined) {
+  if (!record || record.workspaceId !== currentScope().workspaceId) throw Error('资料不属于当前项目');
+}
+async function finishProjectEdit() {
+  const edit = state.pendingOp!;
+  await projectStorage(win!.webContents, { kind: 'edit', edit });
+  const snapshot = await projectStorage(win!.webContents, { kind: 'verify' });
+  const saved = snapshot.workspaces.find((x: Project) => x.id === edit.row.id);
+  if (!saved || saved.revision !== edit.row.revision || saved.nameKey !== edit.row.nameKey)
+    throw Error('项目登记未完成');
+  state.projectRegistry = state.projectRegistry.filter((p) => p.id !== edit.row.id).concat(edit.row);
+  state.projectEdits ??= {};
+  state.projectEdits[edit.opId] = edit.requestDigest;
+  delete state.pendingOp;
+  try {
+    await persistState();
+  } catch (e) {
+    state.pendingOp = edit;
+    throw e;
+  }
+}
+async function bootstrap() {
+  if (ready) return currentScope();
+  if (changing) throw Error('正在升级');
+  changing = true;
+  try {
+    const upgrade = state.schemaVersion !== 3;
+    if (state.pendingOp) await finishProjectEdit();
+    const snap = await projectStorage(win!.webContents, { kind: 'verify', upgrade });
+    if (
+      snap.workspaces.length !== state.projectRegistry.length ||
+      state.projectRegistry.some(
+        (p) =>
+          !snap.workspaces.some(
+            (row: Project) =>
+              p.id === row.id &&
+              p.entityMode === row.entityMode &&
+              p.revision === row.revision &&
+              p.nameKey === row.nameKey,
+          ),
+      )
+    )
+      throw Error('项目清单不匹配');
+    if (upgrade) {
+      for (const [id, row] of Object.entries(state.sessions)) {
+        if (snap.sessionsMap[id] !== row.workspaceId) row.workspaceId = 'quarantine';
+      }
+      for (const [id, row] of Object.entries(state.knowledge)) {
+        if (snap.knowledgeBasesMap[id] !== row.workspaceId) row.workspaceId = 'quarantine';
+      }
+      state.schemaVersion = 3;
+      try {
+        await persistState();
+      } catch (error) {
+        delete state.schemaVersion;
+        throw error;
+      }
+    }
+    await fs.rm(path.join(app.getPath('userData'), 'upgrade-v3.pending'), { force: true });
+    const shortcut = publicSettings().globalShortcut || 'Alt+Shift+W';
+    try {
+      setShortcut(shortcut, '');
+    } catch {
+      try {
+        setShortcut('Alt+Shift+W', '');
+      } catch {
+        console.warn('全局快捷键不可用');
+      }
+    }
+    ready = true;
+    void unlockApiKey();
+    return switchProject('PERSONAL');
+  } finally {
+    changing = false;
+  }
+}
+async function editProjects(input: any) {
+  if (input?.action === 'list') return state.projectRegistry;
+  const scope = currentScope();
+  if (changing || state.pendingOp) throw Error('项目操作尚未完成，请重启');
+  if (
+    scope.entityMode !== 'PERSONAL' ||
+    !['create', 'rename'].includes(input?.action) ||
+    typeof input.opId !== 'string' ||
+    !/^[a-f0-9-]{36}$/.test(input.opId) ||
+    Object.keys(input).some((k) => !['action', 'id', 'name', 'revision', 'opId'].includes(k))
+  )
+    throw Error('项目请求无效');
+  changing = true;
+  try {
+    await requireLicense();
+    assertCurrent(scope);
+    const fields = projectName(input.name);
+    const requestDigest = digest([input.action, input.id, input.revision, fields]);
+    if (state.projectEdits?.[input.opId]) {
+      if (state.projectEdits[input.opId] !== requestDigest) throw Error('重复操作内容已变化');
+      return state.projectRegistry;
+    }
+    const old = state.projectRegistry.find((p) => p.id === input.id);
+    if (
+      input.action === 'rename' &&
+      (!old || old.id !== scope.workspaceId || old.revision !== input.revision)
+    )
+      throw Error('项目已变更，请重新选择');
+    if (input.action === 'create' && (input.id !== undefined || input.revision !== undefined))
+      throw Error('创建参数无效');
+    if (
+      state.projectRegistry.some(
+        (p) => p.id !== old?.id && p.entityMode === 'PERSONAL' && p.nameKey === fields.nameKey,
+      )
+    )
+      throw Error('已有同名项目，请换一个名称');
+    const now = Date.now();
+    const row: Project = {
+      ...fields,
+      id: old?.id ?? randomUUID(),
+      entityMode: 'PERSONAL',
+      revision: (old?.revision ?? 0) + 1,
+      createdAt: old?.createdAt ?? now,
+      updatedAt: now,
+    };
+    state.pendingOp = { opId: input.opId, requestDigest, row, expected: old?.revision ?? 0 };
+    await persistState();
+    await finishProjectEdit();
+    return state.projectRegistry;
+  } finally {
+    changing = false;
+  }
+}
+async function backup(range: unknown) {
+  if (range !== 'all' && range !== 'project') throw Error('导出范围无效');
+  const scope = currentScope();
+  const id = range === 'project' ? scope.workspaceId : undefined;
+  const data = await projectStorage(win!.webContents, { kind: 'backup', id });
+  if (id) {
+    const sessions = new Set(data.sessions.map((x: ScopedSession) => x.id));
+    data.messages = data.messages.filter((m: any) => sessions.has(m.sessionId));
+  }
+  const count = Object.values(data).reduce<number>((n, x) => n + (Array.isArray(x) ? x.length : 0), 0);
+  const label = id ? state.projectRegistry.find((x) => x.id === id)!.displayName : '全部项目和企业资料';
+  assertCurrent(scope);
+  const result = await dialog.showMessageBox(win!, {
+    type: 'warning',
+    buttons: ['取消', '另存备份'],
+    cancelId: 0,
+    defaultId: 0,
+    message: '导出' + label + '（' + count + ' 条记录）',
+    detail: '包含本地私有资料、访谈及内部记录。文件未加密，请妥善保管。不会导出接口凭据或目录授权。',
+  });
+  assertCurrent(scope);
+  if (!result.response) return false;
+  return exportFile('工作台备份', JSON.stringify(data, null, 2), 'json');
+}
+const scopedDeps = {
+  handle,
+  window: () => win!,
+  currentScope,
+  license: requireLicense,
+};
+let policyQueue = Promise.resolve();
+function changePolicy(id: string, field: 'approvals' | 'directoryBindings', value: any) {
+  const scope = currentScope();
+  const pending = policyQueue.then(async () => {
+    assertCurrent(scope);
+    if (id !== scope.workspaceId || scope.entityMode !== 'PERSONAL') throw Error('项目无效');
+    const previous = state[field][id],
+      approval = state.approvals[id];
+    if (field === 'directoryBindings' && approval) {
+      state.approvals[id] = {
+        ...approval,
+        checks: {},
+        reviews: {},
+        grants: Object.fromEntries(
+          Object.entries(approval.grants ?? {}).filter(([, g]) => (g as any)?.origin === 'manual'),
+        ),
+      };
+    }
+    if (value == null) delete state[field][id];
+    else state[field][id] = value;
+    try {
+      await persistState();
+    } catch (e) {
+      state[field][id] = previous;
+      state.approvals[id] = approval;
+      throw e;
+    }
+  });
+  policyQueue = pending.catch(() => undefined);
+  return pending;
+}
+function registerProjects() {
+  handle('project:bootstrap', (_, stage) => {
+    if (stage === 'begin') return currentScope();
+    if (stage === 'complete') return bootstrap();
+    throw Error('升级阶段无效');
+  });
+  handle('project:edit', (_, input) => editProjects(input));
+  handle('project:backup', (_, range) => backup(range));
+  handle('creative:scope', (_, mode, id) => {
+    if (changing) throw Error('正在变更项目');
+    return switchProject(mode, id);
+  });
+  registerDirectory({
+    ...scopedDeps,
+    bindings: () => state.directoryBindings,
+    saveBinding: (id: string, value: any) => changePolicy(id, 'directoryBindings', value),
+  });
+  registerWriting({
+    ...scopedDeps,
+    knowledge: () => state.knowledge,
+    active: activeRequests,
+    exportFile,
+    approvals: () => state.approvals,
+    saveApproval: (id: string, value: any) => changePolicy(id, 'approvals', value),
+    guard: (content: string, workspaceId: string) => {
+      if (
+        workspaceId !== currentScope().workspaceId ||
+        L2.test(content) ||
+        L3.test(content) ||
+        /(?:[A-Z]:[\\/]|\/(?:Users|home|private|Volumes)\/|sk-[\w-]{10,}|BEGIN [A-Z ]*PRIVATE KEY|私有管理库)/i.test(
+          content,
+        )
+      )
+        throw Error('包含私有内容或未授权资料，请重新选择');
+    },
+    settings: () => {
+      const { apiBaseUrl, modelName } = publicSettings();
+      return { apiBaseUrl, modelName, apiKey: getKey() };
+    },
+  });
+}
+
 function registerIpc() {
-  handle('creative:scope', (_, mode) => creative.scope(mode));
+  registerProjects();
   handle('creative:task', (_, req) => creative.task(req));
   handle('search:status', () => creative.status());
   handle('search:save', () => creative.save());
@@ -533,8 +754,7 @@ function registerIpc() {
   handle('license:status', () => licenseStatus());
   handle('license:device-code', () => deviceCode());
   handle('license:activate', async (_e, code: string) => {
-    if (typeof code !== 'string')
-      return { ok: false, reason: '激活码格式无效' };
+    if (typeof code !== 'string') return { ok: false, reason: '激活码格式无效' };
     const result = await verifyCode(code);
     if (result.ok) {
       await atomicJson(licenseFile(), { code: code.trim() });
@@ -567,23 +787,25 @@ function registerIpc() {
       if (plaintextKey) {
         if (!(await safeStorage.isAsyncEncryptionAvailable()))
           throw new Error('系统加密存储暂不可用，API Key 未保存');
-        encryptedKey = (
-          await safeStorage.encryptStringAsync(plaintextKey)
-        ).toString('base64');
+        encryptedKey = (await safeStorage.encryptStringAsync(plaintextKey)).toString('base64');
       }
       const previousShortcut = publicSettings().globalShortcut;
-      if (shortcut !== previousShortcut)
-        setShortcut(shortcut, previousShortcut);
+      if (shortcut !== previousShortcut) setShortcut(shortcut, previousShortcut);
       const previousLoginSetting = publicSettings().launchAtLogin;
       const nextLoginSetting = Boolean(input.launchAtLogin);
       try {
-        if (nextLoginSetting !== previousLoginSetting)
-          setLoginLaunch(nextLoginSetting);
+        if (nextLoginSetting !== previousLoginSetting) setLoginLaunch(nextLoginSetting);
       } catch (error) {
-        if (shortcut !== previousShortcut)
-          setShortcut(previousShortcut, shortcut);
+        if (shortcut !== previousShortcut) setShortcut(previousShortcut, shortcut);
         throw error;
       }
+      const changed =
+        !!encryptedKey ||
+        publicSettings().apiBaseUrl !== apiBaseUrl ||
+        publicSettings().modelName !== modelName;
+      if (changed) invalidateRequests();
+      const previousHistory = state.history;
+      if (changed) state.history = {};
       const previousSettings = state.settings;
       const previousEncryptedKey = state.encryptedKey;
       const previousKeyEndpoint = state.keyEndpoint;
@@ -601,12 +823,12 @@ function registerIpc() {
       try {
         await persistState();
       } catch (error) {
+        state.history = previousHistory;
         state.settings = previousSettings;
         state.encryptedKey = previousEncryptedKey;
         state.keyEndpoint = previousKeyEndpoint;
         try {
-          if (nextLoginSetting !== previousLoginSetting)
-            setLoginLaunch(previousLoginSetting);
+          if (nextLoginSetting !== previousLoginSetting) setLoginLaunch(previousLoginSetting);
         } catch {
           /* retain previous saved preference */
         }
@@ -679,9 +901,7 @@ function registerIpc() {
       throw new Error('连接失败，请检查网络与模型服务地址');
     }
     if (!response.ok)
-      throw new Error(
-        `连接失败（HTTP ${response.status}），请检查地址、密钥和模型配置`,
-      );
+      throw new Error(`连接失败（HTTP ${response.status}），请检查地址、密钥和模型配置`);
     return '连接成功';
   });
   handle('settings:clear-cache', async () => {
@@ -715,7 +935,12 @@ function registerIpc() {
   });
   handle('knowledge:preview', async (_e, doc, mode) => {
     validateDoc(doc, mode);
-    const parsed = parseKnowledgeBase(doc.name, doc.text, mode);
+    const parsed = parseKnowledgeBase(
+      doc.name,
+      doc.text,
+      mode,
+      currentScope().workspaceId === defaultId(currentScope().entityMode),
+    );
     reviewedDocumentPreviews.set(
       documentReviewKey(doc, parsed.entityType),
       Date.now() + 10 * 60 * 1000,
@@ -731,39 +956,47 @@ function registerIpc() {
     } as KnowledgeBaseRecord;
   });
   handle('knowledge:save', async (_e, doc, mode) => {
+    const owner = currentScope();
+    await requireLicense();
+    assertCurrent(owner);
     validateDoc(doc, mode);
-    const parsed = parseKnowledgeBase(doc.name, doc.text, mode);
+    const parsed = parseKnowledgeBase(
+      doc.name,
+      doc.text,
+      mode,
+      currentScope().workspaceId === defaultId(currentScope().entityMode),
+    );
+    if (parsed.entityType !== owner.entityMode) throw Error('请切换到相应的主体后重新导入');
     const previewKey = documentReviewKey(doc, parsed.entityType);
     if ((reviewedDocumentPreviews.get(previewKey) ?? 0) < Date.now())
       throw new Error('请先预览并确认此版本的知识库内容');
     reviewedDocumentPreviews.delete(previewKey);
-    if (
-      !parsed.l1PublicContent.trim() ||
-      /私有管理库.*完整访谈档案/.test(doc.text)
-    )
+    if (!parsed.l1PublicContent.trim() || /私有管理库.*完整访谈档案/.test(doc.text))
       throw Error('资料无公开内容或为完整访谈档案，不能挂载');
     if (parsed.entityType === 'ENTERPRISE' && !parsed.l1PublicContent)
       throw new Error('无法识别明确的 L1 区域，拒绝保存为可用知识库');
     const record = {
       ...parsed,
-      id: createHash('sha256')
-        .update(`${Date.now()}-${Math.random()}`)
-        .digest('hex')
-        .slice(0, 20),
+      id: createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 20),
       isActive: true,
       updatedAt: Date.now(),
       reviewed: true,
     } as KnowledgeBaseRecord;
+    record.workspaceId = owner.workspaceId;
     state.knowledge[record.id] = record;
     await persistState();
     return record;
   });
   handle('knowledge:remove', async (_e, id) => {
+    await requireLicense();
+    validOwner(state.knowledge[String(id)]);
     delete state.knowledge[String(id)];
     await persistState();
   });
   handle('knowledge:preference', async (_e, id, text) => {
+    await requireLicense();
     const kb = state.knowledge[String(id)];
+    validOwner(kb);
     if (
       !kb?.reviewed ||
       !kb.l1PublicContent ||
@@ -788,37 +1021,34 @@ function registerIpc() {
     return kb;
   });
   handle('session:create', async (_e, scope: SessionScope) => {
+    const owner = currentScope();
     await requireLicense();
     if (
       !scope ||
+      owner.epoch !== currentScope().epoch ||
+      owner.entityMode !== scope.entityMode ||
       !['PERSONAL', 'ENTERPRISE'].includes(scope.entityMode) ||
-      !['ALL_IN_ONE', 'MOMENTS', 'ARTICLE', 'VIDEO'].includes(
-        scope.platformMode,
-      ) ||
+      !['ALL_IN_ONE', 'MOMENTS', 'ARTICLE', 'VIDEO'].includes(scope.platformMode) ||
       !['public', 'internal'].includes(scope.purpose)
     )
       throw new Error('会话范围无效');
     if (
       scope.kbId &&
       (!state.knowledge[scope.kbId] ||
+        state.knowledge[scope.kbId].workspaceId !== owner.workspaceId ||
         state.knowledge[scope.kbId].entityType !== scope.entityMode)
     )
       throw new Error('会话知识库不存在或主体模式不匹配');
     if (
       scope.purpose === 'internal' &&
       (scope.entityMode !== 'ENTERPRISE' ||
-        !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(
-          scope.skill ?? '',
-        ))
+        !['MEETING_ACTION', 'CONTRACT_AUDIT', 'PROPOSAL_ADVISOR'].includes(scope.skill ?? ''))
     )
       throw new Error('内部会话必须选择有效企业技能');
-    if (scope.purpose === 'public' && scope.skill)
-      throw new Error('公开创作会话不能携带内部技能');
-    const id = createHash('sha256')
-      .update(`${Date.now()}-${Math.random()}`)
-      .digest('hex')
-      .slice(0, 20);
+    if (scope.purpose === 'public' && scope.skill) throw new Error('公开创作会话不能携带内部技能');
+    const id = createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 20);
     const session = {
+      workspaceId: owner.workspaceId,
       entityMode: scope.entityMode,
       platformMode: scope.platformMode,
       kbId: scope.kbId,
@@ -834,8 +1064,9 @@ function registerIpc() {
     return session;
   });
   handle('session:remove', async (_e, id) => {
-    if (lockedSessions.has(String(id)))
-      throw new Error('会话正在生成，请等待或取消后再删除');
+    await requireLicense();
+    validOwner(state.sessions[String(id)]);
+    if (lockedSessions.has(String(id))) throw new Error('会话正在生成，请等待或取消后再删除');
     delete state.sessions[String(id)];
     delete state.history[String(id)];
     if (state.historyEndpoint) delete state.historyEndpoint[String(id)];
@@ -844,19 +1075,74 @@ function registerIpc() {
   handle('generation:cancel', (_e, requestId: string) => {
     activeRequests.get(String(requestId))?.abort();
   });
-  handle('generation:start', async (event, request: GenerateRequest) =>
-    generate(event, request),
-  );
+  handle('generation:start', async (event, request: GenerateRequest) => generate(event, request));
   handle('clipboard:copy', (_e, text) => {
-    if (typeof text !== 'string' || text.length > 500000)
-      throw new Error('复制内容无效');
+    if (typeof text !== 'string' || text.length > 500000) throw new Error('复制内容无效');
     clipboard.writeText(text);
   });
-  handle(
-    'file:export',
-    async (_e, name: string, text: string, format: 'md' | 'docx' | 'json') =>
-      exportFile(name, text, format),
-  );
+  handle('draft:export', async (_, id, updatedAt, format) => {
+    if (
+      typeof id !== 'string' ||
+      id.length > 128 ||
+      !Number.isFinite(updatedAt) ||
+      !['md', 'docx'].includes(format)
+    )
+      throw Error('导出参数无效');
+    const scope = currentScope();
+    const data = await projectStorage(win!.webContents, {
+      kind: 'backup',
+      id: scope.workspaceId,
+      onlyDrafts: true,
+    });
+    const draft = data.draftAssets.find(
+      (d: any) =>
+        !d.hidden && d.id === id && d.updatedAt === updatedAt && d.entityType === scope.entityMode,
+    );
+    assertCurrent(scope);
+    if (!draft) throw Error('当前文稿已更新或不属于此项目，请刷新');
+    return exportFile(draft.title || '文稿', draft.content, format);
+  });
+  handle('file:export', async (_e, name: string, text: string, format: 'md' | 'docx' | 'json') => {
+    if (
+      format === 'json' ||
+      /^[\s\uFEFF]*[\[{][\s\S]*"(knowledgeBases|draftAssets|projectMaterials|sessions|kbInterviews)"\s*:/.test(
+        text,
+      )
+    )
+      throw Error('请使用受控的项目备份入口');
+    const scope = currentScope();
+    await requireLicense();
+    assertCurrent(scope);
+    if (
+      !['md', 'docx'].includes(format) ||
+      typeof text !== 'string' ||
+      text.length > 2_000_000 ||
+      typeof name !== 'string'
+    )
+      throw Error('导出内容无效');
+    const ctrl = new AbortController(),
+      id = randomUUID();
+    activeRequests.set(id, ctrl);
+    try {
+      await review(
+        win!,
+        '另存当前内容',
+        '仅本机记录 · 不联网',
+        {
+          项目: state.projectRegistry.find((p) => p.id === scope.workspaceId)?.displayName,
+          格式: format,
+          文件名: name,
+          内容: text,
+        },
+        ctrl.signal,
+      );
+      await requireLicense();
+      assertCurrent(scope);
+      return exportFile(name, text, format);
+    } finally {
+      activeRequests.delete(id);
+    }
+  });
 }
 async function parseDocument(name: string, bytes: Buffer) {
   if (bytes.length > MAX_DOC_BYTES) throw new Error('文件超过 4 MiB 限制');
@@ -884,13 +1170,10 @@ async function parseDocument(name: string, bytes: Buffer) {
       if (!text) throw new Error('empty');
       return { name, text };
     } catch {
-      throw new Error(
-        'DOCX 解析失败，请确认文件未损坏；如标题结构丢失，请另存为 Markdown 后重新导入',
-      );
+      throw new Error('DOCX 解析失败，请确认文件未损坏；如标题结构丢失，请另存为 Markdown 后重新导入');
     }
   }
-  if (!/\.(md|txt)$/i.test(name))
-    throw new Error('仅支持 Markdown、TXT 和 DOCX 文件');
+  if (!/\.(md|txt)$/i.test(name)) throw new Error('仅支持 Markdown、TXT 和 DOCX 文件');
   return { name, text: bytes.toString('utf8') };
 }
 function validateDoc(doc: any, mode?: string) {
@@ -904,9 +1187,7 @@ function validateDoc(doc: any, mode?: string) {
     throw new Error('文档内容或主体类型无效');
 }
 function documentReviewKey(doc: { name: string; text: string }, mode: string) {
-  return createHash('sha256')
-    .update(`${mode}\0${doc.name}\0${doc.text}`)
-    .digest('hex');
+  return createHash('sha256').update(`${mode}\0${doc.name}\0${doc.text}`).digest('hex');
 }
 async function requireLicense() {
   const license = await licenseStatus();
@@ -915,16 +1196,13 @@ async function requireLicense() {
     throw new Error(license.reason || '请先激活软件');
   }
 }
-const L3 =
-  /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L3\s*[-—：:].*$/im;
-const L2 =
-  /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im;
-async function generate(
-  event: Electron.IpcMainInvokeEvent,
-  req: GenerateRequest,
-): Promise<string> {
+const L3 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L3\s*[-—：:].*$/im;
+const L2 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im;
+async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest): Promise<string> {
+  const owner = currentScope();
   await requireLicense();
   await unlockApiKey();
+  assertCurrent(owner);
   if (
     !req ||
     typeof req.requestId !== 'string' ||
@@ -942,20 +1220,15 @@ async function generate(
     throw new Error('创作请求格式无效、未完成审核或超出长度限制');
   const session = state.sessions[req.sessionId];
   if (!session) throw new Error('会话不存在，请新建会话后重试');
+  validOwner(session);
+  if (session.kbId) validOwner(state.knowledge[session.kbId]);
   const kb = session.kbId ? state.knowledge[session.kbId] : undefined;
-  if (session.kbId && (!kb || !kb.reviewed))
-    throw new Error('知识库尚未审核，请重新预览并确认 L1');
-  if (session.entityMode !== creative.current())
-    throw Error('会话不属于当前工作区');
+  if (session.kbId && (!kb || !kb.reviewed)) throw new Error('知识库尚未审核，请重新预览并确认 L1');
+  if (session.entityMode !== creative.current()) throw Error('会话不属于当前工作区');
   const revision = kb?.updatedAt;
   checkedKb(state.knowledge, session.entityMode, session.kbId, revision);
   const attachments = req.attachments.map((a) => {
-    if (
-      !a ||
-      typeof a.name !== 'string' ||
-      typeof a.text !== 'string' ||
-      a.text.length > MAX_DOC_BYTES
-    )
+    if (!a || typeof a.name !== 'string' || typeof a.text !== 'string' || a.text.length > MAX_DOC_BYTES)
       throw new Error('附件格式无效或超过大小限制');
     return a;
   });
@@ -970,60 +1243,39 @@ async function generate(
   if (!userContent.trim()) throw new Error('请输入创作素材');
   if (L3.test(userContent) || attachments.some((a) => L3.test(a.text)))
     throw new Error('内容含 L3 区域，禁止发送给模型');
-  const containsL2 =
-    L2.test(userContent) || attachments.some((a) => L2.test(a.text));
+  const containsL2 = L2.test(userContent) || attachments.some((a) => L2.test(a.text));
   let allowL2 = false;
   if (session.purpose === 'internal') {
-    if (
-      !['CONTRACT_AUDIT', 'PROPOSAL_ADVISOR', 'MEETING_ACTION'].includes(
-        session.skill ?? '',
-      )
-    )
+    if (!['CONTRACT_AUDIT', 'PROPOSAL_ADVISOR', 'MEETING_ACTION'].includes(session.skill ?? ''))
       throw new Error('所选内部技能无效');
     if (session.skill === 'MEETING_ACTION' && containsL2)
       throw new Error('决策待办技能不允许发送 L2 内容');
-    allowL2 =
-      session.skill !== 'MEETING_ACTION' && Boolean(kb?.l2InternalContent);
-    if (
-      (containsL2 || allowL2) &&
-      (!req.l2Recipient || normalizeBaseUrl(req.l2Recipient) !== endpoint)
-    )
+    allowL2 = session.skill !== 'MEETING_ACTION' && Boolean(kb?.l2InternalContent);
+    if ((containsL2 || allowL2) && (!req.l2Recipient || normalizeBaseUrl(req.l2Recipient) !== endpoint))
       throw new Error('请明确确认当前模型接收方后再发送 L2 内容');
   } else {
     if (containsL2) throw new Error('对外会话禁止发送 L2 内部内容');
   }
-  if (lockedSessions.has(session.id))
-    throw new Error('该会话已有请求正在生成，请等待或取消后重试');
+  if (lockedSessions.has(session.id)) throw new Error('该会话已有请求正在生成，请等待或取消后重试');
   const controller = new AbortController();
   activeRequests.set(req.requestId, controller);
   lockedSessions.add(session.id);
   try {
-    if (
-      state.historyEndpoint?.[session.id] &&
-      state.historyEndpoint[session.id] !== endpoint
-    )
+    if (state.historyEndpoint?.[session.id] && state.historyEndpoint[session.id] !== endpoint)
       state.history[session.id] = [];
     const history = state.history[session.id] ?? [];
     const get = reader(event.sender);
-    const rules = await strategies(get, session.entityMode, req.strategyIds);
-    if (rules.length && session.purpose !== 'public')
-      throw Error('内部助手不使用创作策略');
+    const rules = await strategies(get, session.entityMode, req.strategyIds, kb);
+    if (rules.length && session.purpose !== 'public') throw Error('内部助手不使用创作策略');
     const system =
       session.purpose === 'internal'
         ? buildEnterpriseSkillPrompt(session.skill!, kb, allowL2)
-        : buildWorkbenchSystemPrompt(
-            session.entityMode,
-            session.platformMode,
-            kb,
-          );
+        : buildWorkbenchSystemPrompt(session.entityMode, session.platformMode, kb);
     const user = [
-      session.purpose === 'internal' && req.stance
-        ? `审查立场：${req.stance}`
-        : '',
+      session.purpose === 'internal' && req.stance ? `审查立场：${req.stance}` : '',
       userContent,
       rules.length
-        ? '【已审核表达方法，仅供参考，知识库事实和安全边界优先】' +
-          JSON.stringify(rules)
+        ? '【已审核表达方法，仅供参考，知识库事实和安全边界优先】' + JSON.stringify(rules)
         : '',
     ]
       .filter(Boolean)
@@ -1045,21 +1297,18 @@ async function generate(
       ...messages,
     ];
     if (session.purpose === 'public')
-      await publicGuard(
-        get,
-        state.knowledge,
-        JSON.stringify([messages, kb?.l1PublicContent]),
-      );
+      await publicGuard(get, state.knowledge, JSON.stringify([messages, kb?.l1PublicContent]));
     const check = async () => {
       await requireLicense();
+      if (session.purpose === 'public')
+        await publicGuard(get, state.knowledge, JSON.stringify([messages, kb?.l1PublicContent]));
       const current = publicSettings();
       checkedKb(state.knowledge, session.entityMode, session.kbId, revision);
       if (
         before !== getKey() ||
         s.apiBaseUrl !== current.apiBaseUrl ||
         s.modelName !== current.modelName ||
-        digest(rules) !==
-          digest(await strategies(get, session.entityMode, req.strategyIds)) ||
+        digest(rules) !== digest(await strategies(get, session.entityMode, req.strategyIds, kb)) ||
         controller.signal.aborted ||
         creative.current() !== session.entityMode
       )
@@ -1079,8 +1328,7 @@ async function generate(
       {
         onChunk: (text) => {
           output = text;
-          if (!event.sender.isDestroyed())
-            event.sender.send('generation:chunk', req.requestId, text);
+          if (!event.sender.isDestroyed()) event.sender.send('generation:chunk', req.requestId, text);
         },
         onDone: (text) => {
           output = text;
@@ -1093,13 +1341,11 @@ async function generate(
       controller.signal,
     );
     if (controller.signal.aborted) throw new Error('生成已取消');
-    if (!output.trim())
-      throw new Error('模型未返回有效内容，请检查网关或稍后重试');
+    if (!output.trim()) throw new Error('模型未返回有效内容，请检查网关或稍后重试');
     await check();
-    state.history[session.id] = [
-      ...messages,
-      { role: 'assistant' as const, content: output },
-    ].slice(-24);
+    state.history[session.id] = [...messages, { role: 'assistant' as const, content: output }].slice(
+      -24,
+    );
     state.historyEndpoint ??= {};
     state.historyEndpoint[session.id] = endpoint;
     session.updatedAt = Date.now();
@@ -1111,11 +1357,7 @@ async function generate(
   }
 }
 
-async function exportFile(
-  name: string,
-  text: string,
-  format: 'md' | 'docx' | 'json',
-) {
+async function exportFile(name: string, text: string, format: 'md' | 'docx' | 'json') {
   if (
     typeof name !== 'string' ||
     typeof text !== 'string' ||
@@ -1123,13 +1365,24 @@ async function exportFile(
     !['md', 'docx', 'json'].includes(format)
   )
     throw new Error('导出内容无效');
+  const owner = currentScope();
   const result = await dialog.showSaveDialog(win!, {
     defaultPath: `${path.basename(name, path.extname(name))}.${format}`,
     filters: [{ name: format.toUpperCase(), extensions: [format] }],
   });
   if (result.canceled || !result.filePath) return false;
   const bytes = format === 'docx' ? makeDocx(text) : Buffer.from(text, 'utf8');
-  await fs.writeFile(result.filePath, bytes);
+  await writeNewFile(
+    result.filePath,
+    bytes,
+    () => [
+      app.getPath('userData'),
+      ...Object.values(state.directoryBindings)
+        .flatMap((b) => [b?.root, b?.pending?.previous?.root])
+        .filter(Boolean),
+    ],
+    () => assertCurrent(owner),
+  );
   return true;
 }
 // Minimal valid OOXML DOCX writer; ZIP entries use STORE and CRC32, avoiding new runtime dependencies.
@@ -1142,10 +1395,7 @@ function makeDocx(text: string): Buffer {
       .replace(/>/g, '&gt;');
   const paragraphs = text
     .split(/\r?\n/)
-    .map(
-      (line) =>
-        `<w:p><w:r><w:t xml:space="preserve">${esc(line)}</w:t></w:r></w:p>`,
-    )
+    .map((line) => `<w:p><w:r><w:t xml:space="preserve">${esc(line)}</w:t></w:r></w:p>`)
     .join('');
   const entries: Record<string, string> = {
     '[Content_Types].xml':
@@ -1192,10 +1442,7 @@ function makeDocx(text: string): Buffer {
     centrals.push(ch, n);
     offset += lh.length + n.length + data.length;
   }
-  const centralSize: number = centrals.reduce<number>(
-    (x, b) => x + b.length,
-    0,
-  );
+  const centralSize: number = centrals.reduce<number>((x, b) => x + b.length, 0);
   const entryCount = Object.keys(entries).length;
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50);
@@ -1221,8 +1468,8 @@ function createWindow() {
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.session.setPermissionRequestHandler(
-    (_contents, _permission, callback) => callback(false),
+  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false),
   );
   win.webContents.session.setPermissionCheckHandler(() => false);
   win.webContents.on('will-navigate', (event, target) => {
@@ -1230,10 +1477,8 @@ function createWindow() {
     try {
       allowed =
         !app.isPackaged && process.env.VITE_DEV_SERVER_URL
-          ? new URL(target).origin ===
-            new URL(process.env.VITE_DEV_SERVER_URL).origin
-          : path.resolve(fileURLToPath(target)) ===
-            path.resolve(__dirname, '../dist/index.html');
+          ? new URL(target).origin === new URL(process.env.VITE_DEV_SERVER_URL).origin
+          : path.resolve(fileURLToPath(target)) === path.resolve(__dirname, '../dist/index.html');
     } catch {
       /* malformed navigation denied */
     }
@@ -1285,31 +1530,26 @@ function createTray() {
   );
   tray.on('double-click', showWorkbench);
 }
-const userDataArgIndex = process.argv.findIndex(
-  (arg) => arg === '--user-data-dir',
-);
+const userDataArgIndex = process.argv.findIndex((arg) => arg === '--user-data-dir');
 const userDataArg =
   userDataArgIndex >= 0
     ? process.argv[userDataArgIndex + 1]
-    : process.argv
-        .find((arg) => arg.startsWith('--user-data-dir='))
-        ?.slice('--user-data-dir='.length);
-if (userDataArg?.trim())
-  app.setPath('userData', path.resolve(userDataArg.trim()));
+    : process.argv.find((arg) => arg.startsWith('--user-data-dir='))?.slice('--user-data-dir='.length);
+if (userDataArg?.trim()) app.setPath('userData', path.resolve(userDataArg.trim()));
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
   app.on('second-instance', showWorkbench);
   // Cmd+Q and Quit from the Dock must bypass the close-to-tray handler.
-  app.on('before-quit', () => { quitting = true; });
+  app.on('before-quit', () => {
+    quitting = true;
+  });
   app.whenReady().then(async () => {
     try {
+      await prepareUpgrade(app.getPath('userData'));
       await loadState();
     } catch {
-      dialog.showErrorBox(
-        '本地配置无法读取',
-        '请备份用户数据目录并检查文件权限与配置。原文件未覆盖。',
-      );
+      dialog.showErrorBox('本地配置无法读取', '请备份用户数据目录并检查文件权限与配置。原文件未覆盖。');
       app.quit();
       return;
     }
@@ -1317,21 +1557,6 @@ else {
     registerIpc();
     createWindow();
     createTray();
-    const shortcut = publicSettings().globalShortcut || 'Alt+Shift+W';
-    try {
-      setShortcut(shortcut, '');
-    } catch {
-      state.settings = {
-        ...(state.settings ?? DEFAULT_SETTINGS),
-        globalShortcut: 'Alt+Shift+W',
-      };
-      try {
-        setShortcut('Alt+Shift+W', '');
-      } catch {
-        console.warn('全局快捷键不可用，用户仍可从托盘显示工作台。');
-      }
-      await persistState();
-    }
   });
   app.on('window-all-closed', () => app.quit());
   app.on('will-quit', () => {

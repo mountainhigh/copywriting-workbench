@@ -1,3 +1,4 @@
+import { currentScope, assertCurrent } from '../src/core/project';
 import { baseRow, workspace } from '../src/core/creative';
 import {
   canonicalUrl,
@@ -162,7 +163,9 @@ export async function runSearch(
   key: string,
   signal: AbortSignal,
   preparedUrl?: string,
+  configVersion = 0,
 ): Promise<SearchResponse> {
+  const scope = currentScope();
   const expected = searchUrl(input);
   const hn = input.provider === 'hn';
   const url = preparedUrl ?? expected;
@@ -175,7 +178,14 @@ export async function runSearch(
   }
   if (signal.aborted) throw Error('已取消搜索');
   if (!hn && !key?.trim()) throw Error('请先在设置中配置 Brave 搜索密钥');
-  const cacheKey = JSON.stringify([workspace(mode), input.provider, input.query, input.range]);
+  const cacheKey = JSON.stringify([
+    workspace(mode),
+    scope.epoch,
+    configVersion,
+    input.provider,
+    input.query,
+    input.range,
+  ]);
   const last = cache.get(cacheKey);
   if (hn && !input.refresh && last && Date.now() - last.searchedAt < 5 * 60_000) return last;
   const timeout = AbortSignal.timeout(15_000);
@@ -203,9 +213,9 @@ export async function runSearch(
   }
   if (response.status === 429) throw Error('搜索请求过于频繁，请稍后重试');
   if (!response.ok) throw Error('搜索服务暂不可用，请重试或手动添加素材');
+  assertCurrent(scope);
   const result = parseSearch(data, input, mode);
-  if (!hn && JSON.stringify(result).includes(key.trim()))
-    throw Error('搜索结果含敏感内容，已阻止显示');
+  if (!hn && JSON.stringify(result).includes(key.trim())) throw Error('搜索结果含敏感内容，已阻止显示');
   // The default Brave terms permit only transient use, so never cache their results.
   if (hn) {
     cache.set(cacheKey, result);

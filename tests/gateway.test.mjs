@@ -5,7 +5,8 @@ import { createServer as createViteServer } from 'vite';
 
 const vite = await createViteServer({
   configFile: false,
-  server: { middlewareMode: true, ws: false },
+  server: { middlewareMode: true, ws: false, watch: null },
+  optimizeDeps: { noDiscovery: true },
   appType: 'custom',
 });
 after(() => vite.close());
@@ -14,9 +15,7 @@ const {
 
   maskApiKey,
 } = await vite.ssrLoadModule('/src/core/config.ts');
-const { streamChatCompletion } = await vite.ssrLoadModule(
-  '/src/core/llmClient.ts'
-);
+const { streamChatCompletion } = await vite.ssrLoadModule('/src/core/llmClient.ts');
 
 test('API Key 脱敏', () => {
   assert.equal(maskApiKey('sk-abc1234567'), 'sk-****4567');
@@ -32,7 +31,7 @@ test('SSE 分块解码，仅取正文且不请求用量', async (t) => {
     payloads.push(payload);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const data = Buffer.from(
-      'data: {"choices":[{"delta":{"content":"测试正文"}}]}\r\n\r\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}\r\n\r\ndata: [DONE]'
+      'data: {"choices":[{"delta":{"content":"测试正文"}}]}\r\n\r\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}\r\n\r\ndata: [DONE]',
     );
     const split = data.indexOf(Buffer.from('测试')) + 1;
     res.write(data.subarray(0, split));
@@ -55,7 +54,7 @@ test('SSE 分块解码，仅取正文且不请求用量', async (t) => {
         final = text;
       },
       onError: (error) => errors.push(error),
-    }
+    },
   );
   assert.equal(payloads.length, 1);
   assert.equal(payloads[0].stream_options, undefined);

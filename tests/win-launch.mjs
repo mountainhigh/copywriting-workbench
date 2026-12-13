@@ -6,8 +6,8 @@ import { launch, evaluateCall, waitUntil } from './windows-driver.mjs';
 
 const binaries = [
   ['client ZIP 内程序', 'release/client/win-unpacked/CopywritingWorkbench.exe', 'electronAPI'],
-  ['client 便携程序', 'release/client/CopywritingWorkbench-1.2.0-x64-portable.exe', 'electronAPI'],
-  ['admin 便携程序', 'release/admin/CopywritingWorkbenchAdmin-1.2.0-x64-portable.exe', 'adminAPI']
+  ['client 便携程序', 'release/client/CopywritingWorkbench-1.3.0-x64-portable.exe', 'electronAPI'],
+  ['admin 便携程序', 'release/admin/CopywritingWorkbenchAdmin-1.3.0-x64-portable.exe', 'adminAPI'],
 ];
 
 for (const [name, file, bridge] of binaries) {
@@ -17,7 +17,10 @@ for (const [name, file, bridge] of binaries) {
   try {
     const isClient = bridge === 'electronAPI';
     const selector = isClient ? '#activation-code' : 'form';
-    await waitUntil(() => app.eval(`Boolean(document.querySelector(${JSON.stringify(selector)}))`), name);
+    await waitUntil(
+      () => app.eval(`Boolean(document.querySelector(${JSON.stringify(selector)}))`),
+      name,
+    );
     const elapsed = Math.round(performance.now() - start);
     if (isClient) {
       const status = await app.eval(evaluateCall(bridge, 'getLicenseStatus'));

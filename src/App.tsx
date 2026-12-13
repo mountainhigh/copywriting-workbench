@@ -1,3 +1,15 @@
+import { ProjectPicker } from './components/ProjectPicker';
+import { DirectoryPanel } from './components/DirectoryPanel';
+import { WritingPanel } from './components/WritingPanel';
+import {
+  currentScope,
+  assertCurrent,
+  defaultId,
+  enterScope,
+  canLeave,
+  type Scope,
+} from './core/project';
+import { waitCreativeWrites } from './db/creative';
 import { displayShortcut } from './core/shortcut';
 import { Creative, destinations } from './components/Creative';
 import { StrategyPicker } from './components/Strategies';
@@ -16,6 +28,8 @@ import {
   type FormEvent,
 } from 'react';
 import {
+  Folders,
+  NotebookPen,
   Archive,
   ArrowDownToLine,
   ArrowLeft,
@@ -42,12 +56,7 @@ import {
   WandSparkles,
   X,
 } from 'lucide-react';
-import {
-  db,
-  loadLocalSettings,
-  saveLocalSettings,
-  type LocalSettings,
-} from './db/database';
+import { db, loadLocalSettings, saveLocalSettings, type LocalSettings } from './db/database';
 import type {
   ChatMessage,
   ChatSession,
@@ -70,10 +79,7 @@ import type {
 import { parseOutputToCards } from './core/outputParser';
 import { QUICK_REFINE_PROMPTS } from './core/prompts';
 import { MarkdownText } from './components/MarkdownText';
-import {
-  EnterpriseEditionDialog,
-  KeyOnboarding,
-} from './components/GatewayDialogs';
+import { EnterpriseEditionDialog, KeyOnboarding } from './components/GatewayDialogs';
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_MODEL_NAME,
@@ -100,11 +106,7 @@ function takeVipLink() {
   const hash = new URLSearchParams(window.location.hash.slice(1));
   if (!hash.has('key')) return null;
   const key = hash.get('key')?.trim() ?? '';
-  window.history.replaceState(
-    null,
-    '',
-    window.location.pathname + window.location.search,
-  );
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
   return { key, enterprise: hash.get('mode') === 'enterprise' };
 }
 
@@ -168,14 +170,72 @@ const dnaLabels: Array<[keyof KnowledgeBaseRecord['dna'], string]> = [
 ];
 
 export default function App() {
+  const [scope, setScope] = useState(currentScope);
+  const switching = useRef(false);
+  const [initialPage, setInitial] = useState<Page>();
+  const [expired, setExpired] = useState(false);
+  async function change(mode: EntityMode, id?: string, page?: Page, readOnly = false) {
+    if (switching.current || !canLeave()) return;
+    const target =
+      id ??
+      (mode === 'PERSONAL' && desktopApi() ? localStorage.getItem('cw-personal-project') : null) ??
+      defaultId(mode);
+    switching.current = true;
+    try {
+      await waitCreativeWrites();
+      const next = (await desktopApi()?.setWorkspace(mode, target)) || {
+        entityMode: mode,
+        workspaceId: target,
+        epoch: uid(),
+      };
+      enterScope(next);
+      gatewayStartup = undefined;
+      localStorage.setItem('cw-mode', mode);
+      if (mode === 'PERSONAL') localStorage.setItem('cw-personal-project', target);
+      setInitial(page);
+      setExpired(readOnly);
+      setScope(next);
+    } finally {
+      switching.current = false;
+    }
+  }
+  return (
+    <Workspace
+      key={scope.epoch}
+      owner={scope}
+      change={change}
+      initialPage={initialPage}
+      expired={expired}
+    />
+  );
+}
+function Workspace({
+  owner,
+  change,
+  initialPage,
+  expired,
+}: {
+  owner: Scope;
+  change: (mode: EntityMode, id?: string, page?: Page, readOnly?: boolean) => Promise<void>;
+  initialPage?: Page;
+  expired: boolean;
+}) {
+  const { workspaceId } = owner;
+  const [writingStart, setWritingStart] = useState<{
+    topicId?: string;
+    planId?: string;
+    initialTab?: 'policy' | 'edit' | 'works';
+  }>({});
+  const [entity] = useState(owner.entityMode);
+  const setEntity = (next: EntityMode) => {
+    if (next !== entity) void change(next).catch(() => setToast('切换失败，请重新打开工作台'));
+  };
   const [license, setLicense] = useState<LicenseStatus | null>(null);
   const [deviceCode, setDeviceCode] = useState('');
   const [activationCode, setActivationCode] = useState('');
   const [activationError, setActivationError] = useState('');
   const [settings, setSettings] = useState<LocalSettings>(loadLocalSettings);
-  const [modelSettings, setModelSettings] = useState<ModelSettings | null>(
-    null,
-  );
+  const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gatewayReady, setGatewayReady] = useState(false);
@@ -190,22 +250,15 @@ export default function App() {
     }
   });
   const [view, setView] = useState<Page>(() => {
+    if (expired) return 'library';
+    if (initialPage) return initialPage;
     const saved = localStorage.getItem('cw-page');
-    if (
-      saved === 'interview' &&
-      localStorage.getItem('cw-mode') === 'ENTERPRISE'
-    )
-      return 'home';
-    return destinations.some(([id]) => id === saved) ||
-      ['studio', 'library'].includes(saved || '')
+    if (saved === 'interview' && localStorage.getItem('cw-mode') === 'ENTERPRISE') return 'home';
+    return destinations.some(([id]) => id === saved) || ['studio', 'library'].includes(saved || '')
       ? (saved as Page)
       : 'home';
   });
-  const [entity, setEntity] = useState<EntityMode>(() =>
-    localStorage.getItem('cw-mode') === 'ENTERPRISE'
-      ? 'ENTERPRISE'
-      : 'PERSONAL',
-  );
+
   const [platform, setPlatform] = useState<ContentPlatformMode>('ALL_IN_ONE');
   const [purpose, setPurpose] = useState<'public' | 'internal'>('public');
   const [skill, setSkill] = useState<EnterpriseSkillId | undefined>();
@@ -242,7 +295,7 @@ export default function App() {
   const [skillRecipient, setSkillRecipient] = useState('');
   const [contractStance, setContractStance] = useState<'甲方' | '乙方'>('乙方');
   const [licenseBusy, setLicenseBusy] = useState(false);
-  const [existingOnly, setExistingOnly] = useState(false);
+  const [existingOnly, setExistingOnly] = useState(expired);
   const [renewing, setRenewing] = useState(false);
   const inputFileRef = useRef<HTMLInputElement>(null);
   const kbFileRef = useRef<HTMLInputElement>(null);
@@ -272,25 +325,19 @@ export default function App() {
 
   const refreshLocal = useCallback(async (preferred?: EntityMode) => {
     const [kbs, sess, assets, ideas] = await Promise.all([
-      db.knowledgeBases.orderBy('updatedAt').reverse().toArray(),
-      db.sessions.orderBy('updatedAt').reverse().toArray(),
-      db.draftAssets.orderBy('updatedAt').reverse().toArray(),
-      db.inspirations.orderBy('createdAt').reverse().toArray(),
+      db.knowledgeBases.where('workspaceId').equals(workspaceId).reverse().sortBy('updatedAt'),
+      db.sessions.where('workspaceId').equals(workspaceId).reverse().sortBy('updatedAt'),
+      db.draftAssets.where('workspaceId').equals(workspaceId).reverse().sortBy('updatedAt'),
+      db.inspirations.where('workspaceId').equals(workspaceId).reverse().sortBy('createdAt'),
     ]);
-    setKnowledge(kbs);
+    assertCurrent(owner);
+    setKnowledge(kbs.filter((k) => k.entityType === entity));
     setSessions(sess);
-    setDrafts(assets);
+    setDrafts(assets.filter((d) => !d.hidden && d.entityType === entity));
     setInspirations(ideas);
-    const stored = localStorage.getItem('cw-mode');
-    const selected =
-      preferred ??
-      (stored === 'PERSONAL' || stored === 'ENTERPRISE' ? stored : null) ??
-      kbs.find((k) => k.isActive)?.entityType ??
-      'PERSONAL';
-    setActiveKb(
-      kbs.find((x) => x.isActive && x.entityType === selected) || null,
-    );
-    setEntity(selected);
+    const active = kbs.filter((x) => x.isActive && x.entityType === entity);
+    setActiveKb(active.length === 1 ? active[0] : null);
+    if (active.length > 1) setToast('有多个启用的档案，请在文案台手动选择一个');
   }, []);
 
   useEffect(() => {
@@ -397,15 +444,12 @@ export default function App() {
   const [taskId, setTaskId] = useState('');
   const request = useRef('');
   const currentMode = useRef(entity);
-  const origin = useRef<
-    Pick<ChatSession, 'originTopicId' | 'originPlanEntryId' | 'sourceRefs'>
-  >({});
+  const origin = useRef<Pick<ChatSession, 'originTopicId' | 'originPlanEntryId' | 'sourceRefs'>>({});
   const refresh = useCallback(async () => {
     const result = await readRows(entity);
     if (entity === currentMode.current) setRows(result);
   }, [entity, gatewayReady]);
   useEffect(() => {
-    void desktopApi()?.setWorkspace(entity);
     if (gatewayReady) localStorage.setItem('cw-mode', entity);
     if (entity !== currentMode.current) {
       currentMode.current = entity;
@@ -424,8 +468,7 @@ export default function App() {
       setAttachments([]);
       setReviewed(false);
       origin.current = {};
-      if (view === 'interview' || (view === 'skills' && entity === 'PERSONAL'))
-        setView('home');
+      if (view === 'interview' || (view === 'skills' && entity === 'PERSONAL')) setView('home');
     }
   }, [entity, gatewayReady]);
   useEffect(() => {
@@ -434,26 +477,23 @@ export default function App() {
   }, [refresh, view, existingOnly]);
   useEffect(() => {
     setStrategies((ids) =>
-      ids.filter((id) =>
-        rows.writingStrategies.some((s) => s.isEnabled && s.id === id),
-      ),
+      ids.filter((id) => rows.writingStrategies.some((s) => s.isEnabled && s.id === id)),
     );
   }, [rows.writingStrategies]);
   const publicKb =
-    activeKb?.entityType === entity &&
-    activeKb.reviewed &&
-    activeKb.l1PublicContent
-      ? activeKb
-      : null;
+    activeKb?.entityType === entity && activeKb.reviewed && activeKb.l1PublicContent ? activeKb : null;
   const go: CreativeContext['go'] = (page) => {
     if (page === 'settings') {
       setSettingsOpen(true);
       return;
     }
+    if (page !== view && !canLeave()) return;
     if (request.current) void desktopApi()?.cancelGeneration(request.current);
     setPurpose('public');
     setSkill(undefined);
     if (page === 'library') {
+      setSelectedDraft(null);
+      void refreshLocal().catch(() => setToast('文稿刷新失败，请重试'));
       setSearch('');
       setDraftFilter('ALL');
       setDraftEntityFilter('ALL');
@@ -461,7 +501,17 @@ export default function App() {
     }
     setView(page);
   };
+  const reloadProject = useCallback(() => {
+    void Promise.all([refreshLocal(), refresh()]).catch(() => setToast('请重新载入项目'));
+  }, [refreshLocal, refresh]);
   const ctx: CreativeContext = {
+    onProjectWrite:
+      entity === 'PERSONAL' && enabled
+        ? (topicId, planId) => {
+            setWritingStart({ topicId, planId });
+            go('writing');
+          }
+        : undefined,
     mode: entity,
     kb: publicKb,
     rows: currentMode.current === entity ? rows : emptyRows,
@@ -492,15 +542,11 @@ export default function App() {
           kbId: publicKb?.id,
           kbRevision: publicKb?.updatedAt,
         });
+        assertCurrent(owner);
         if (currentMode.current !== entity) throw Error('已切换主体，已取消');
         return result;
       } catch (e) {
-        throw Error(
-          (e as Error).message.replace(
-            /^Error invoking remote method .*?: Error: /,
-            '',
-          ),
-        );
+        throw Error((e as Error).message.replace(/^Error invoking remote method .*?: Error: /, ''));
       } finally {
         request.current = '';
         setTaskId('');
@@ -508,26 +554,23 @@ export default function App() {
     },
     async mount(doc) {
       const desktop = desktopApi();
-      if (!desktop || entity !== 'PERSONAL' || !license?.ok)
-        throw Error('请在个人工作区挂载');
+      if (!desktop || entity !== 'PERSONAL' || !license?.ok) throw Error('请在个人工作区挂载');
       const preview = await desktop.previewKnowledge(doc, 'PERSONAL');
-      if (
-        preview.entityType !== 'PERSONAL' ||
-        preview.l1PublicContent !== doc.text.trim()
-      )
+      if (preview.entityType !== 'PERSONAL' || preview.l1PublicContent !== doc.text.trim())
         throw Error('请移除企业分区或私有内容后重试');
       const saved = await desktop.saveKnowledge(doc, 'PERSONAL');
       await db.transaction('rw', db.knowledgeBases, async () => {
-        await db.knowledgeBases
-          .where('entityType')
-          .equals('PERSONAL')
-          .modify({ isActive: false });
+        await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
         await db.knowledgeBases.add({ ...saved, isActive: true });
       });
       if (currentMode.current === entity) {
         setActiveKb(saved);
         setKnowledge(
-          await db.knowledgeBases.orderBy('updatedAt').reverse().toArray(),
+          await db.knowledgeBases
+            .where('workspaceId')
+            .equals(workspaceId)
+            .reverse()
+            .sortBy('updatedAt'),
         );
       }
       return saved;
@@ -538,32 +581,18 @@ export default function App() {
     async start(item) {
       if (!belongs(item, entity) || !license?.ok || busy) return;
       const plan = 'planId' in item ? item : null;
-      const topic =
-        'angle' in item
-          ? item
-          : rows.topicItems.find((t) => t.id === item.topicId);
-      if (
-        item.kbId !== publicKb?.id ||
-        item.kbRevision !== publicKb?.updatedAt
-      ) {
-        if (
-          !confirm(
-            '目前挂载的资料与原版本不同。继续使用当前知识库？取消后可返回重新生成。',
-          )
-        )
-          return;
+      const topic = 'angle' in item ? item : rows.topicItems.find((t) => t.id === item.topicId);
+      if (topic?.kind === 'IMPORTED' || topic?.materialId || plan?.parentMaterialIds?.length)
+        return ctx.onProjectWrite?.(topic?.id ?? '', plan?.id);
+      if (item.kbId !== publicKb?.id || item.kbRevision !== publicKb?.updatedAt) {
+        if (!confirm('目前挂载的资料与原版本不同。继续使用当前知识库？取消后可返回重新生成。')) return;
       }
-      const sources = item.sourceIds.map((id) =>
-        rows.sourceItems.find((x) => x.id === id),
-      );
+      const sources = item.sourceIds.map((id) => rows.sourceItems.find((x) => x.id === id));
       if (sources.some((s) => !s)) return setToast('来源已变化，请重新选择');
       const chosen = item.strategyIds.filter((id) =>
         rows.writingStrategies.some((s) => s.isEnabled && s.id === id),
       );
-      if (
-        chosen.length < item.strategyIds.length &&
-        !confirm('部分策略已停用，继续使用其余策略？')
-      )
+      if (chosen.length < item.strategyIds.length && !confirm('部分策略已停用，继续使用其余策略？'))
         return;
       const brief = [
         item.title,
@@ -571,9 +600,7 @@ export default function App() {
         topic && '切入角度：' + topic.angle,
         topic && '读者：' + topic.audience,
         topic && '读者价值：' + topic.value,
-        topic?.missingFacts.length
-          ? '待核实：' + topic.missingFacts.join('、')
-          : '',
+        topic?.missingFacts.length ? '待核实：' + topic.missingFacts.join('、') : '',
         ...sources.map(
           (s, i) =>
             '来源 [' +
@@ -581,9 +608,7 @@ export default function App() {
             '] ' +
             s!.title +
             ' · ' +
-            (s!.verification === 'VERIFIED_DATE'
-              ? s!.publishedAt
-              : '日期未核实') +
+            (s!.verification === 'VERIFIED_DATE' ? s!.publishedAt : '日期未核实') +
             '\n' +
             s!.snippet +
             '\n' +
@@ -592,11 +617,7 @@ export default function App() {
       ]
         .filter(Boolean)
         .join('\n');
-      if (
-        input.trim() &&
-        !confirm('将用选题简报替换当前未发送的输入，是否继续？')
-      )
-        return;
+      if (input.trim() && !confirm('将用选题简报替换当前未发送的输入，是否继续？')) return;
       setStrategies(chosen);
       setPlatform(item.platformMode);
       setSession(null);
@@ -633,12 +654,16 @@ export default function App() {
           kbId: scope.kbId,
           updatedAt: Date.now(),
         };
+      assertCurrent(owner);
+      next.workspaceId = workspaceId;
       if (scope.entityMode !== currentMode.current) throw Error('已切换工作区');
       if (scope.purpose === 'public') next = { ...next, ...origin.current };
       await db.sessions.put(next);
       setSession(next);
       setMessages([]);
-      setSessions(await db.sessions.orderBy('updatedAt').reverse().toArray());
+      setSessions(
+        await db.sessions.where('workspaceId').equals(workspaceId).reverse().sortBy('updatedAt'),
+      );
       setReviewed(false);
       setAttachments([]);
       return next;
@@ -665,6 +690,7 @@ export default function App() {
     void db.messages
       .where('sessionId')
       .equals(session.id)
+      .filter((x) => x.workspaceId === workspaceId)
       .sortBy('createdAt')
       .then((items) => {
         if (current) setMessages(items);
@@ -680,10 +706,7 @@ export default function App() {
     setActivationError('');
     try {
       const desktop = desktopApi();
-      if (!desktop)
-        throw new Error(
-          '静态预览不支持激活，请在 桌面客户端中输入激活码。',
-        );
+      if (!desktop) throw new Error('静态预览不支持激活，请在 桌面客户端中输入激活码。');
       const next = await desktop.activate(activationCode.trim());
       if (!next.ok) setActivationError(next.reason);
       else {
@@ -707,6 +730,7 @@ export default function App() {
     }
     try {
       const record = await api()!.previewKnowledge(document);
+      if (record.entityType !== entity) throw Error('此文档属于另一主体，请切换到相应工作区后重新导入');
       setKbPreview({ document, record, mode: record.entityType });
       setKbEditable(document.text);
       setKbDirty(false);
@@ -749,10 +773,7 @@ export default function App() {
       const doc = { ...kbPreview.document, text: kbEditable };
       const saved = await api()!.saveKnowledge(doc, kbPreview.mode);
       await db.transaction('rw', db.knowledgeBases, async () => {
-        await db.knowledgeBases
-          .where('entityType')
-          .equals(saved.entityType)
-          .modify({ isActive: false });
+        await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
         await db.knowledgeBases.put({ ...saved, isActive: true });
       });
       setKbPreview(null);
@@ -776,26 +797,18 @@ export default function App() {
   };
   const selectKb = async (kb: KnowledgeBaseRecord) => {
     await db.transaction('rw', db.knowledgeBases, async () => {
-      await db.knowledgeBases
-        .where('entityType')
-        .equals(kb.entityType)
-        .modify({ isActive: false });
+      await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
       await db.knowledgeBases.update(kb.id, { isActive: true });
     });
     setKnowledge(
-      await db.knowledgeBases.orderBy('updatedAt').reverse().toArray(),
+      await db.knowledgeBases.where('workspaceId').equals(workspaceId).reverse().sortBy('updatedAt'),
     );
     setActiveKb({ ...kb, isActive: true });
     setEntity(kb.entityType);
     setReviewed(false);
   };
   const removeKb = async (kb: KnowledgeBaseRecord) => {
-    if (
-      !confirm(
-        `删除本机知识库“${kb.name}”？关联会话仍保留，但后续不会再挂载该库。`,
-      )
-    )
-      return;
+    if (!confirm(`删除本机知识库“${kb.name}”？关联会话仍保留，但后续不会再挂载该库。`)) return;
     await api()?.removeKnowledge(kb.id);
     await db.knowledgeBases.delete(kb.id);
     if (activeKb?.id === kb.id) setActiveKb(null);
@@ -863,11 +876,7 @@ export default function App() {
       setToast('请先确认本次输入和附件可发送给当前模型服务。');
       return;
     }
-    if (
-      entity === 'ENTERPRISE' &&
-      activeKb &&
-      !activeKb.l1PublicContent.trim()
-    ) {
+    if (entity === 'ENTERPRISE' && activeKb && !activeKb.l1PublicContent.trim()) {
       setToast('企业知识库尚无可用的已审核 L1 区，请修订知识库分区后再发送。');
       return;
     }
@@ -889,6 +898,7 @@ export default function App() {
       const userMsg: ChatMessage = {
         id: uid(),
         sessionId: current.id,
+        workspaceId,
         role: 'user',
         content: value,
         createdAt: Date.now(),
@@ -896,6 +906,7 @@ export default function App() {
       assistant = {
         id: uid(),
         sessionId: current.id,
+        workspaceId,
         role: 'assistant',
         content: '',
         createdAt: Date.now() + 1,
@@ -905,10 +916,7 @@ export default function App() {
       await db.messages.bulkPut([userMsg, assistant]);
       setMessages((m) => [
         ...m.filter(
-          (item) =>
-            item.sessionId === current.id &&
-            item.id !== userMsg.id &&
-            item.id !== assistantId,
+          (item) => item.sessionId === current.id && item.id !== userMsg.id && item.id !== assistantId,
         ),
         userMsg,
         assistant!,
@@ -917,9 +925,7 @@ export default function App() {
       unsubscribe = runtime.onChunk((incomingId, chunk) => {
         if (incomingId === requestId)
           setMessages((items) =>
-            items.map((m) =>
-              m.id === assistantId ? { ...m, content: chunk } : m,
-            ),
+            items.map((m) => (m.id === assistantId ? { ...m, content: chunk } : m)),
           );
       });
       const full = await runtime.generate({
@@ -929,51 +935,39 @@ export default function App() {
         strategyIds,
         attachments: quickRefine ? [] : attachments,
         reviewed: true,
-        ...(purpose === 'internal' && l2Recipient.trim()
-          ? { l2Recipient: l2Recipient.trim() }
-          : {}),
+        ...(purpose === 'internal' && l2Recipient.trim() ? { l2Recipient: l2Recipient.trim() } : {}),
       });
       refreshGateway();
       if (entity !== currentMode.current) return;
       const cards = parseOutputToCards(full);
       const result = { ...assistant, content: full, cards };
-      setMessages((items) =>
-        items.map((m) => (m.id === assistantId ? result : m)),
-      );
+      setMessages((items) => items.map((m) => (m.id === assistantId ? result : m)));
+      assertCurrent(owner);
       await db.messages.put(result);
       const updated = {
         ...current,
         strategyRefs: strategyIds,
-        title: ['新会话', '新建创作会话'].includes(current.title)
-          ? value.slice(0, 18)
-          : current.title,
+        title: ['新会话', '新建创作会话'].includes(current.title) ? value.slice(0, 18) : current.title,
         updatedAt: Date.now(),
       };
-      await db.transaction(
-        'rw',
-        [db.sessions, db.planEntries, db.topicItems],
-        async () => {
-          await db.sessions.put(updated);
-          const linked = { sessionId: current.id, updatedAt: Date.now() };
-          if (current.originPlanEntryId)
-            await db.planEntries
-              .where('id')
-              .equals(current.originPlanEntryId)
-              .filter((p) => belongs(p, entity))
-              .modify(linked);
-          if (current.originTopicId)
-            await db.topicItems
-              .where('id')
-              .equals(current.originTopicId)
-              .filter((t) => belongs(t, entity))
-              .modify(linked);
-        },
-      );
+      await db.transaction('rw', [db.sessions, db.planEntries, db.topicItems], async () => {
+        await db.sessions.put(updated);
+        const linked = { sessionId: current.id, updatedAt: Date.now() };
+        if (current.originPlanEntryId)
+          await db.planEntries
+            .where('id')
+            .equals(current.originPlanEntryId)
+            .filter((p) => belongs(p, entity))
+            .modify(linked);
+        if (current.originTopicId)
+          await db.topicItems
+            .where('id')
+            .equals(current.originTopicId)
+            .filter((t) => belongs(t, entity))
+            .modify(linked);
+      });
       setSession(updated);
-      setSessions((all) => [
-        updated,
-        ...all.filter((s) => s.id !== updated.id),
-      ]);
+      setSessions((all) => [updated, ...all.filter((s) => s.id !== updated.id)]);
       if (!quickRefine) {
         setAttachments([]);
         setReviewed(false);
@@ -983,11 +977,9 @@ export default function App() {
       const errorText = `请求未完成：${(err as Error).message || '请检查设置后重试'}`;
       setToast(errorText);
       if (!quickRefine) setInput((current) => current || value);
-      if (assistant) {
+      if (assistant && owner.epoch === currentScope().epoch) {
         const failed = { ...assistant, content: errorText };
-        setMessages((items) =>
-          items.map((m) => (m.id === failed.id ? failed : m)),
-        );
+        setMessages((items) => items.map((m) => (m.id === failed.id ? failed : m)));
         await db.messages.put(failed);
       }
     } finally {
@@ -1006,6 +998,7 @@ export default function App() {
       title: card.title,
       platform: card.platform === 'META' ? 'ALL_IN_ONE' : card.platform,
       entityType: entity,
+      workspaceId,
       content: card.content,
       status: 'DRAFT',
       isStarred: false,
@@ -1025,22 +1018,18 @@ export default function App() {
     for (const platform of ['MOMENTS', 'ARTICLE', 'VIDEO', 'META'] as const) {
       const group = cards.filter((card) => card.platform === platform);
       if (!group.length) continue;
-      const content = group
-        .map((card) => `### ${card.title}\n\n${card.content}`)
-        .join('\n\n');
+      const content = group.map((card) => `### ${card.title}\n\n${card.content}`).join('\n\n');
       rows.push({
         id: uid(),
         title: group[0].title,
         platform: platform === 'META' ? 'ALL_IN_ONE' : platform,
         entityType: entity,
+        workspaceId,
         content,
         status: 'DRAFT',
         isStarred: false,
-        commentHook: group.find((card) => card.cardType === 'MOMENTS_COMMENT')
-          ?.content,
-        cleanVoiceover: group.find(
-          (card) => card.cardType === 'VIDEO_CLEAN_VOICEOVER',
-        )?.content,
+        commentHook: group.find((card) => card.cardType === 'MOMENTS_COMMENT')?.content,
+        cleanVoiceover: group.find((card) => card.cardType === 'VIDEO_CLEAN_VOICEOVER')?.content,
         charCount: group.reduce((count, card) => count + card.charCount, 0),
         updatedAt: Date.now(),
       });
@@ -1059,6 +1048,7 @@ export default function App() {
     const text = inspiration.trim();
     if (!text) return;
     const row: InspirationItem = {
+      workspaceId,
       id: uid(),
       text,
       isConverted: false,
@@ -1077,9 +1067,7 @@ export default function App() {
     setInput(item.text);
     setView('studio');
     await db.inspirations.update(item.id, { isConverted: true });
-    setInspirations((all) =>
-      all.map((x) => (x.id === item.id ? { ...x, isConverted: true } : x)),
-    );
+    setInspirations((all) => all.map((x) => (x.id === item.id ? { ...x, isConverted: true } : x)));
   };
   const copy = async (text: string) => {
     try {
@@ -1094,13 +1082,14 @@ export default function App() {
     name: string,
     text: string,
     format: 'md' | 'docx' | 'json',
+    row?: DraftAsset,
   ) => {
     try {
-      if (api()) await api()!.exportFile(name, text, format);
+      if (row && desktopApi() && format !== 'json')
+        await desktopApi()!.exportDraft(row.id, row.updatedAt, format);
+      else if (api()) await api()!.exportFile(name, text, format);
       else if (format === 'docx') {
-        setToast(
-          '静态预览不生成伪 DOCX 文件，请使用 桌面客户端导出 Word。',
-        );
+        setToast('静态预览不生成伪 DOCX 文件，请使用 桌面客户端导出 Word。');
       } else {
         const blob = new Blob([text], {
           type: format === 'json' ? 'application/json' : 'text/markdown',
@@ -1116,32 +1105,24 @@ export default function App() {
     }
   };
   const exportAllLocal = async () => {
-    const [
-      knowledgeBases,
-      allSessions,
-      messages,
-      draftAssets,
-      allInspirations,
-    ] = await Promise.all([
+    if (desktopApi()) {
+      try {
+        await desktopApi()!.backup('all');
+      } catch (e) {
+        setToast((e as Error).message);
+      }
+      return;
+    }
+    const [knowledgeBases, allSessions, messages, draftAssets, allInspirations] = await Promise.all([
       db.knowledgeBases.toArray(),
       db.sessions.toArray(),
       db.messages.toArray(),
       db.draftAssets.toArray(),
       db.inspirations.toArray(),
     ]);
-    if (
-      !confirm(
-        '本地备份包含两个工作区、内部资料及完整私有访谈，请妥善保管。继续导出？',
-      )
-    )
-      return;
+    if (!confirm('本地备份包含两个工作区、内部资料及完整私有访谈，请妥善保管。继续导出？')) return;
     const extra = Object.fromEntries(
-      await Promise.all(
-        Object.keys(emptyRows).map(async (k) => [
-          k,
-          await db.table(k).toArray(),
-        ]),
-      ),
+      await Promise.all(Object.keys(emptyRows).map(async (k) => [k, await db.table(k).toArray()])),
     );
     await exportText(
       '文案工作台本地备份',
@@ -1168,27 +1149,13 @@ export default function App() {
           (draftFilter === 'ALL' || d.platform === draftFilter) &&
           (draftEntityFilter === 'ALL' || d.entityType === draftEntityFilter) &&
           (draftStatusFilter === 'ALL' ||
-            (draftStatusFilter === 'STARRED'
-              ? d.isStarred
-              : d.status === draftStatusFilter)) &&
-          `${d.title} ${d.content}`
-            .toLowerCase()
-            .includes(search.toLowerCase()),
+            (draftStatusFilter === 'STARRED' ? d.isStarred : d.status === draftStatusFilter)) &&
+          `${d.title} ${d.content}`.toLowerCase().includes(search.toLowerCase()),
       ),
-    [
-      entity,
-      existingOnly,
-      drafts,
-      draftFilter,
-      draftEntityFilter,
-      draftStatusFilter,
-      search,
-    ],
+    [entity, existingOnly, drafts, draftFilter, draftEntityFilter, draftStatusFilter, search],
   );
   const latestCards =
-    [...visibleMessages]
-      .reverse()
-      .find((m) => m.role === 'assistant' && m.cards?.length)?.cards || [];
+    [...visibleMessages].reverse().find((m) => m.role === 'assistant' && m.cards?.length)?.cards || [];
   const visibleSessions = sessions.filter(
     (s) =>
       s.entityMode === entity &&
@@ -1206,8 +1173,7 @@ export default function App() {
     {
       title: '昨天',
       rows: visibleSessions.filter(
-        (s) =>
-          s.updatedAt >= yesterdayStart && s.updatedAt < todayStart.getTime(),
+        (s) => s.updatedAt >= yesterdayStart && s.updatedAt < todayStart.getTime(),
       ),
     },
     {
@@ -1218,6 +1184,7 @@ export default function App() {
   const renameSession = async (item: ChatSession) => {
     const title = prompt('为会话命名', item.title)?.trim();
     if (!title || title === item.title) return;
+    assertCurrent(owner);
     const next = { ...item, title: title.slice(0, 80), updatedAt: Date.now() };
     await db.sessions.put(next);
     setSessions((all) => all.map((s) => (s.id === next.id ? next : s)));
@@ -1294,15 +1261,11 @@ export default function App() {
     }
     const chosen = skill ?? 'MEETING_ACTION';
     const needsL2Consent =
-      (chosen !== 'MEETING_ACTION' &&
-        Boolean(activeKb?.l2InternalContent.trim())) ||
-      /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im.test(
-        skillInput,
-      );
+      (chosen !== 'MEETING_ACTION' && Boolean(activeKb?.l2InternalContent.trim())) ||
+      /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im.test(skillInput);
     if (
       needsL2Consent &&
-      (!skillRecipient.trim() ||
-        skillRecipient.trim() !== settings.apiBaseUrl.trim())
+      (!skillRecipient.trim() || skillRecipient.trim() !== settings.apiBaseUrl.trim())
     ) {
       setToast('请填写并核对模型服务接收方地址');
       return;
@@ -1336,6 +1299,7 @@ export default function App() {
         {
           id: uid(),
           sessionId: skillSession.id,
+          workspaceId,
           role: 'user',
           content: skillInput,
           createdAt,
@@ -1343,6 +1307,7 @@ export default function App() {
         {
           id: uid(),
           sessionId: skillSession.id,
+          workspaceId,
           role: 'assistant',
           content: result,
           createdAt: createdAt + 1,
@@ -1354,14 +1319,10 @@ export default function App() {
         updatedAt: createdAt,
       };
       await db.sessions.put(updated);
-      setSessions((all) => [
-        updated,
-        ...all.filter((item) => item.id !== updated.id),
-      ]);
+      setSessions((all) => [updated, ...all.filter((item) => item.id !== updated.id)]);
       if (currentMode.current === 'ENTERPRISE') setSkillOutput(result);
     } catch (e) {
-      if (currentMode.current === 'ENTERPRISE')
-        setSkillOutput(`请求未完成：${(e as Error).message}`);
+      if (currentMode.current === 'ENTERPRISE') setSkillOutput(`请求未完成：${(e as Error).message}`);
     } finally {
       off();
       setBusy(false);
@@ -1413,7 +1374,7 @@ export default function App() {
           </div>
           <div>
             <strong>文案工作台</strong>
-            <span>V1.2 · 本地工作区</span>
+            <span>V1.3 · 本地工作区</span>
           </div>
         </div>
         {!existingOnly && (
@@ -1422,11 +1383,7 @@ export default function App() {
               className={entity === 'PERSONAL' ? 'selected' : ''}
               onClick={() => {
                 if (entity !== 'PERSONAL')
-                  setActiveKb(
-                    knowledge.find(
-                      (k) => k.entityType === 'PERSONAL' && k.isActive,
-                    ) ?? null,
-                  );
+                  setActiveKb(knowledge.find((k) => k.entityType === 'PERSONAL' && k.isActive) ?? null);
                 if (view === 'skills') setView('home');
                 setEntity('PERSONAL');
                 setPurpose('public');
@@ -1440,9 +1397,7 @@ export default function App() {
               onClick={() => {
                 if (entity !== 'ENTERPRISE')
                   setActiveKb(
-                    knowledge.find(
-                      (k) => k.entityType === 'ENTERPRISE' && k.isActive,
-                    ) ?? null,
+                    knowledge.find((k) => k.entityType === 'ENTERPRISE' && k.isActive) ?? null,
                   );
                 if (view === 'skills') setView('home');
                 setEntity('ENTERPRISE');
@@ -1454,11 +1409,44 @@ export default function App() {
             </button>
           </div>
         )}
+        {existingOnly && (
+          <div className="mode-control" aria-label="查阅主体">
+            {(['PERSONAL', 'ENTERPRISE'] as const).map((mode) => (
+              <button
+                key={mode}
+                className={mode === entity ? 'selected' : ''}
+                onClick={() => {
+                  if (mode !== entity)
+                    void change(mode, undefined, 'library', true).catch(() =>
+                      setToast('切换失败，请重试'),
+                    );
+                }}
+              >
+                {mode === 'PERSONAL' ? '个人 IP' : '企业官号'}
+              </button>
+            ))}
+          </div>
+        )}
+        {enabled && entity === 'PERSONAL' && (
+          <ProjectPicker
+            readOnly={existingOnly}
+            switchTo={async (id) => {
+              if (
+                !existingOnly &&
+                (input.trim() || inspiration.trim() || attachments.length) &&
+                !confirm('切换项目会清空未发送的输入和临时附件，继续？')
+              )
+                return;
+              try {
+                await change(entity, id, existingOnly ? 'library' : 'home', existingOnly);
+              } catch (e) {
+                setToast((e as Error).message);
+              }
+            }}
+          />
+        )}
         {!existingOnly && (
-          <button
-            className="enterprise-trigger"
-            onClick={() => setEnterpriseOpen(true)}
-          >
+          <button className="enterprise-trigger" onClick={() => setEnterpriseOpen(true)}>
             <Building2 size={15} />
             企业协同版
           </button>
@@ -1487,40 +1475,30 @@ export default function App() {
         <div className="top-actions">
           {enabled ? (
             <span className="shortcut">
-              {displayShortcut(settings.globalShortcut, isMac).split('+').map((key, index) => (
-                <kbd key={index}>{key}</kbd>
-              ))}
+              {displayShortcut(settings.globalShortcut, isMac)
+                .split('+')
+                .map((key, index) => (
+                  <kbd key={index}>{key}</kbd>
+                ))}
               <span>呼出</span>
             </span>
           ) : (
-            <span className="pwa-install-hint">
-              点击浏览器地址栏可安装到桌面
-            </span>
+            <span className="pwa-install-hint">点击浏览器地址栏可安装到桌面</span>
           )}
           {enabled && (
-            <button
-              className="license-chip"
-              onClick={() => setSettingsOpen(true)}
-            >
+            <button className="license-chip" onClick={() => setSettingsOpen(true)}>
               <span className="status-dot" />
               {authorized ? '已激活' : '授权状态'}
               <ChevronDown size={13} />
             </button>
           )}
           {!existingOnly && enabled && (
-            <button
-              className="token-trigger"
-              onClick={() => setKeyDialog(true)}
-            >
+            <button className="token-trigger" onClick={() => setKeyDialog(true)}>
               <KeyRound size={15} />
               {modelSettings?.keyHint || '绑定模型 Key'}
             </button>
           )}
-          <button
-            className="icon-button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="打开设置"
-          >
+          <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="打开设置">
             <Settings2 size={18} />
           </button>
         </div>
@@ -1528,7 +1506,7 @@ export default function App() {
       {demoMode && !existingOnly && (
         <div className="preview-ribbon">
           <CircleHelp size={15} />
-          本地演示 · 使用示例结果，素材保留在当前窗口。
+          本地演示 · 文案台使用示例结果，已保存资料留在本机。
           {enabled && (
             <button className="gateway-link" onClick={() => setKeyDialog(true)}>
               绑定专属 Key
@@ -1547,16 +1525,32 @@ export default function App() {
           {!existingOnly &&
             destinations.map(([page, label, Icon]) =>
               page === 'interview' && entity !== 'PERSONAL' ? null : (
-                <button
-                  key={page}
-                  className={view === page ? 'active' : ''}
-                  onClick={() => go(page)}
-                >
+                <button key={page} className={view === page ? 'active' : ''} onClick={() => go(page)}>
                   <Icon size={18} />
                   <span>{label}</span>
                 </button>
               ),
             )}
+          {enabled && !existingOnly && entity === 'PERSONAL' && (
+            <>
+              <button className={view === 'project' ? 'active' : ''} onClick={() => go('project')}>
+                <Folders size={18} />
+                <span>项目资料</span>
+              </button>
+              <button
+                className={view === 'writing' ? 'active' : ''}
+                onClick={() => {
+                  if (view !== 'writing') {
+                    setWritingStart({});
+                    go('writing');
+                  }
+                }}
+              >
+                <NotebookPen size={18} />
+                <span>项目创作</span>
+              </button>
+            </>
+          )}
           {!existingOnly && (
             <button
               className={view === 'studio' ? 'active' : ''}
@@ -1568,10 +1562,7 @@ export default function App() {
               <span>文案台</span>
             </button>
           )}
-          <button
-            className={view === 'library' ? 'active' : ''}
-            onClick={() => go('library')}
-          >
+          <button className={view === 'library' ? 'active' : ''} onClick={() => go('library')}>
             <Archive size={19} />
             <span>文稿库</span>
           </button>
@@ -1579,6 +1570,10 @@ export default function App() {
             <button
               className={view === 'skills' ? 'active' : ''}
               onClick={() => {
+                if (entity !== 'ENTERPRISE') {
+                  void change('ENTERPRISE', undefined, 'skills').catch(() => setToast('切换企业失败'));
+                  return;
+                }
                 const corporateKb = knowledge.find(
                   (kb) => kb.entityType === 'ENTERPRISE' && kb.isActive,
                 );
@@ -1601,21 +1596,51 @@ export default function App() {
           </div>
         </nav>
 
+        {enabled && !existingOnly && entity === 'PERSONAL' && view === 'project' && (
+          <section className="project-page">
+            <div className="project-actions">
+              <button
+                className="outline-button"
+                onClick={() => {
+                  setWritingStart({ initialTab: 'policy' });
+                  go('writing');
+                }}
+              >
+                审核材料与创作规则
+              </button>
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setWritingStart({});
+                  go('writing');
+                }}
+              >
+                进入项目创作
+              </button>
+            </div>
+            <DirectoryPanel onChange={reloadProject} />
+          </section>
+        )}
+        {enabled && !existingOnly && entity === 'PERSONAL' && view === 'writing' && (
+          <WritingPanel
+            {...writingStart}
+            onChange={reloadProject}
+            interviews={rows.kbInterviews.filter(
+              (i) => i.kbId && i.kbId === publicKb?.id && i.kbRevision === publicKb?.updatedAt,
+            )}
+          />
+        )}
         {!existingOnly && destinations.some(([page]) => page === view) && (
           <Creative
             key={entity + view}
             ctx={ctx}
             page={view}
             drafts={drafts.filter((x) => x.entityType === entity)}
-            ideas={inspirations.filter(
-              (x) => (x.entityMode ?? 'PERSONAL') === entity,
-            )}
+            ideas={inspirations.filter((x) => (x.entityMode ?? 'PERSONAL') === entity)}
           />
         )}
         {view === 'studio' && !existingOnly && (
-          <main
-            className={`studio-layout${outputCollapsed ? ' output-collapsed' : ''}`}
-          >
+          <main className={`studio-layout${outputCollapsed ? ' output-collapsed' : ''}`}>
             <aside className="left-panel">
               <div className="panel-heading">
                 <div>
@@ -1649,10 +1674,7 @@ export default function App() {
                   </button>
                 </div>
                 {entity === 'PERSONAL' && (
-                  <button
-                    className="text-action"
-                    onClick={() => go('interview')}
-                  >
+                  <button className="text-action" onClick={() => go('interview')}>
                     个人知识库访谈
                   </button>
                 )}
@@ -1680,10 +1702,7 @@ export default function App() {
                       <div className="kb-summary">
                         <strong>{activeKb.name}</strong>
                         <span>
-                          {activeKb.entityType === 'ENTERPRISE'
-                            ? '企业资料'
-                            : '个人资料'}{' '}
-                          · 本机保存
+                          {activeKb.entityType === 'ENTERPRISE' ? '企业资料' : '个人资料'} · 本机保存
                         </span>
                       </div>
                       <span className="kb-ready-label">已挂载</span>
@@ -1741,9 +1760,7 @@ export default function App() {
                     <select
                       value={activeKb?.id || ''}
                       onChange={(e) => {
-                        const kb = knowledge.find(
-                          (x) => x.id === e.target.value,
-                        );
+                        const kb = knowledge.find((x) => x.id === e.target.value);
                         if (kb) void selectKb(kb);
                         else if (activeKb) {
                           void db.knowledgeBases.update(activeKb.id, {
@@ -1751,9 +1768,7 @@ export default function App() {
                           });
                           setKnowledge((items) =>
                             items.map((item) =>
-                              item.id === activeKb.id
-                                ? { ...item, isActive: false }
-                                : item,
+                              item.id === activeKb.id ? { ...item, isActive: false } : item,
                             ),
                           );
                           setActiveKb(null);
@@ -1765,18 +1780,14 @@ export default function App() {
                         .filter((k) => k.entityType === entity)
                         .map((kb) => (
                           <option value={kb.id} key={kb.id}>
-                            {kb.name} ·{' '}
-                            {kb.entityType === 'ENTERPRISE' ? '企业' : '个人'}
+                            {kb.name} · {kb.entityType === 'ENTERPRISE' ? '企业' : '个人'}
                           </option>
                         ))}
                     </select>
                   </label>
                 )}
                 {activeKb && (
-                  <button
-                    className="subtle-delete"
-                    onClick={() => void removeKb(activeKb)}
-                  >
+                  <button className="subtle-delete" onClick={() => void removeKb(activeKb)}>
                     <Trash2 size={13} />
                     移除当前知识库
                   </button>
@@ -1817,8 +1828,7 @@ export default function App() {
                           <strong>{s.title}</strong>
                           <small>
                             {s.entityMode === 'ENTERPRISE' ? '企业' : '个人'} ·{' '}
-                            {modes.find(([m]) => m === s.platformMode)?.[1] ||
-                              '创作'}
+                            {modes.find(([m]) => m === s.platformMode)?.[1] || '创作'}
                           </small>
                         </span>
                         <button
@@ -1911,8 +1921,8 @@ export default function App() {
                       </p>
                     </div>
                     <div className="welcome-rule">
-                      <span>01</span>核对素材与附件 <span>02</span>确认接收方{' '}
-                      <span>03</span>检查生成内容
+                      <span>01</span>核对素材与附件 <span>02</span>确认接收方 <span>03</span>
+                      检查生成内容
                     </div>
                   </div>
                 )}
@@ -1929,11 +1939,7 @@ export default function App() {
                     </div>
                     <div className="message-body">
                       {(m.content &&
-                        (m.role === 'assistant' ? (
-                          <MarkdownText text={m.content} />
-                        ) : (
-                          m.content
-                        ))) ||
+                        (m.role === 'assistant' ? <MarkdownText text={m.content} /> : m.content)) ||
                         (busy && m.role === 'assistant' ? (
                           <span className="typing">
                             正在生成<span>···</span>
@@ -1949,10 +1955,8 @@ export default function App() {
                     ) : null}
                   </div>
                 ))}
-                {inspirations.filter(
-                  (x) =>
-                    (x.entityMode ?? 'PERSONAL') === entity && !x.isConverted,
-                ).length > 0 &&
+                {inspirations.filter((x) => (x.entityMode ?? 'PERSONAL') === entity && !x.isConverted)
+                  .length > 0 &&
                   visibleMessages.length === 0 && (
                     <div className="inspiration-strip">
                       <div>
@@ -1960,17 +1964,10 @@ export default function App() {
                         <strong>待整理灵感</strong>
                       </div>
                       {inspirations
-                        .filter(
-                          (x) =>
-                            (x.entityMode ?? 'PERSONAL') === entity &&
-                            !x.isConverted,
-                        )
+                        .filter((x) => (x.entityMode ?? 'PERSONAL') === entity && !x.isConverted)
                         .slice(0, 2)
                         .map((item) => (
-                          <button
-                            key={item.id}
-                            onClick={() => void useInspiration(item)}
-                          >
+                          <button key={item.id} onClick={() => void useInspiration(item)}>
                             {item.text}
                             <ArrowLeft size={13} />
                           </button>
@@ -1996,9 +1993,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            setAttachments((all) =>
-                              all.filter((_, index) => index !== i),
-                            );
+                            setAttachments((all) => all.filter((_, index) => index !== i));
                             setReviewed(false);
                           }}
                           aria-label={`移除 ${d.name}`}
@@ -2058,15 +2053,10 @@ export default function App() {
                       onChange={(e) => setReviewed(e.target.checked)}
                     />
                     <span>
-                      我已检查素材和附件，确认可以发送至{' '}
-                      <b>{settings.apiBaseUrl || '当前模型服务'}</b>
+                      我已检查素材和附件，确认可以发送至 <b>{settings.apiBaseUrl || '当前模型服务'}</b>
                     </span>
                   </label>
-                  <button
-                    type="submit"
-                    className="primary-button"
-                    disabled={busy || !input.trim()}
-                  >
+                  <button type="submit" className="primary-button" disabled={busy || !input.trim()}>
                     {busy ? '生成中…' : '生成文案'}
                     <Send size={15} />
                   </button>
@@ -2124,12 +2114,7 @@ export default function App() {
                             <button
                               key={label}
                               disabled={busy}
-                              onClick={() =>
-                                void sendMessage(
-                                  QUICK_REFINE_PROMPTS[label],
-                                  true,
-                                )
-                              }
+                              onClick={() => void sendMessage(QUICK_REFINE_PROMPTS[label], true)}
                             >
                               {label}
                             </button>
@@ -2142,10 +2127,7 @@ export default function App() {
                           <Lightbulb size={15} />
                           记为长期偏好
                         </button>
-                        <button
-                          className="outline-button"
-                          onClick={() => void saveCards(latestCards)}
-                        >
+                        <button className="outline-button" onClick={() => void saveCards(latestCards)}>
                           <Archive size={15} />
                           存入文稿资产库
                         </button>
@@ -2157,9 +2139,7 @@ export default function App() {
                         <FileText size={19} />
                       </div>
                       <strong>生成后在这里检查成稿</strong>
-                      <p>
-                        确认事实、口吻和公开范围，再复制或归档到文稿资产库。
-                      </p>
+                      <p>确认事实、口吻和公开范围，再复制或归档到文稿资产库。</p>
                       <div className="output-note">
                         <ShieldCheck size={14} />
                         企业模式只使用已审核的 L1 资料
@@ -2236,24 +2216,18 @@ export default function App() {
         />
       )}
       {taskId && (
-        <button
-          className="cw-cancel"
-          onClick={() => void desktopApi()?.cancelGeneration(taskId)}
-        >
+        <button className="cw-cancel" onClick={() => void desktopApi()?.cancelGeneration(taskId)}>
           处理中 · 取消请求
         </button>
       )}
-      {enterpriseOpen && (
-        <EnterpriseEditionDialog close={() => setEnterpriseOpen(false)} />
-      )}
+      {enterpriseOpen && <EnterpriseEditionDialog close={() => setEnterpriseOpen(false)} />}
       {authorized &&
         gatewayReady &&
         !existingOnly &&
         !settingsOpen &&
         enabled &&
         !enterpriseOpen &&
-        (keyDialog ||
-          (view === 'studio' && !demoMode && !modelSettings?.hasKey)) && (
+        (keyDialog || (view === 'studio' && !demoMode && !modelSettings?.hasKey)) && (
           <KeyOnboarding
             settings={settings}
             replacement={Boolean(modelSettings?.hasKey)}
@@ -2264,9 +2238,7 @@ export default function App() {
               setKeyDialog(false);
             }}
             close={
-              keyDialog && (demoMode || modelSettings?.hasKey)
-                ? () => setKeyDialog(false)
-                : undefined
+              keyDialog && (demoMode || modelSettings?.hasKey) ? () => setKeyDialog(false) : undefined
             }
           />
         )}
@@ -2314,7 +2286,11 @@ export default function App() {
     await api()?.removeSession(s.id);
     await db.messages.where('sessionId').equals(s.id).delete();
     await db.sessions.delete(s.id);
-    const rest = await db.sessions.orderBy('updatedAt').reverse().toArray();
+    const rest = await db.sessions
+      .where('workspaceId')
+      .equals(workspaceId)
+      .reverse()
+      .sortBy('updatedAt');
     setSessions(rest);
     if (session?.id === s.id) setSession(null);
   }
@@ -2323,21 +2299,8 @@ export default function App() {
 function SearchIcon() {
   return (
     <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-      <circle
-        cx="10.8"
-        cy="10.8"
-        r="6.7"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-      />
-      <path
-        d="m16 16 4 4"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-      />
+      <circle cx="10.8" cy="10.8" r="6.7" fill="none" stroke="currentColor" strokeWidth="1.7" />
+      <path d="m16 16 4 4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
     </svg>
   );
 }
@@ -2371,7 +2334,7 @@ function ActivationPage(props: {
           </div>
           <div>
             <strong>文案工作台</strong>
-            <span>V1.2 · {desktopName} 本地版</span>
+            <span>V1.3 · {desktopName} 本地版</span>
           </div>
         </div>
         <div className="activation-copy">
@@ -2381,9 +2344,7 @@ function ActivationPage(props: {
             <br />
             留在自己的工作区。
           </h1>
-          <p>
-            激活后即可使用本地知识库、文稿资产和创作工作流。模型服务需另行配置。
-          </p>
+          <p>激活后即可使用本地知识库、文稿资产和创作工作流。模型服务需另行配置。</p>
           <div className="activation-points">
             <span>
               <ShieldCheck size={16} />
@@ -2399,7 +2360,7 @@ function ActivationPage(props: {
             </span>
           </div>
         </div>
-        <span className="activation-build">{desktopName} 桌面端 · V1.2</span>
+        <span className="activation-build">{desktopName} 桌面端 · V1.3</span>
       </div>
       <div className="activation-main">
         <div className="activation-card">
@@ -2441,9 +2402,7 @@ function ActivationPage(props: {
               {props.error}
             </div>
           )}
-          <div className="activation-help">
-            没有激活码？请联系软件管理员，并提供上方设备码。
-          </div>
+          <div className="activation-help">没有激活码？请联系软件管理员，并提供上方设备码。</div>
           <button className="settings-inline" onClick={props.onSettings}>
             <Settings2 size={15} />
             先配置模型服务
@@ -2501,8 +2460,7 @@ function KbReviewDialog({
   onSave: () => void;
   onCancel: () => void;
 }) {
-  const invalid =
-    preview.mode === 'ENTERPRISE' && !preview.record.l1PublicContent;
+  const invalid = preview.mode === 'ENTERPRISE' && !preview.record.l1PublicContent;
   return (
     <div className="modal-backdrop">
       <section
@@ -2543,9 +2501,7 @@ function KbReviewDialog({
             企业资料
           </button>
         </div>
-        <div
-          className={`partition-summary ${invalid ? 'partition-invalid' : ''}`}
-        >
+        <div className={`partition-summary ${invalid ? 'partition-invalid' : ''}`}>
           <strong>
             {invalid
               ? '企业公开区未识别'
@@ -2571,10 +2527,7 @@ function KbReviewDialog({
         />
         <div className="reviewed-slice">
           <strong>本次审核的 L1 公开内容</strong>
-          <pre>
-            {preview.record.l1PublicContent ||
-              '未识别到明确的 L1 区。请修订文档并重新解析。'}
-          </pre>
+          <pre>{preview.record.l1PublicContent || '未识别到明确的 L1 区。请修订文档并重新解析。'}</pre>
         </div>
         <div className="modal-actions">
           <button className="outline-button" onClick={onCancel}>
@@ -2585,11 +2538,7 @@ function KbReviewDialog({
               重新解析分区
             </button>
           )}
-          <button
-            className="primary-button"
-            disabled={dirty || invalid}
-            onClick={onSave}
-          >
+          <button className="primary-button" disabled={dirty || invalid} onClick={onSave}>
             <Check size={15} />
             确认并保存
           </button>
@@ -2640,9 +2589,7 @@ function OutputCardView({
           <ul className="article-titles">
             {card.content
               .split('\n')
-              .map((line) =>
-                line.replace(/^\s*(?:[-*]\s+|\d+[.、]\s*)/, '').trim(),
-              )
+              .map((line) => line.replace(/^\s*(?:[-*]\s+|\d+[.、]\s*)/, '').trim())
               .filter(Boolean)
               .map((title, index) => (
                 <li key={index}>
@@ -2681,7 +2628,7 @@ function LibraryView({
   copy,
   exportText,
   setDrafts,
-  readOnly,
+  readOnly: locked,
 }: {
   drafts: DraftAsset[];
   filter: string;
@@ -2695,11 +2642,7 @@ function LibraryView({
   selected: DraftAsset | null;
   setSelected: (d: DraftAsset | null) => void;
   copy: (s: string) => void;
-  exportText: (
-    name: string,
-    text: string,
-    format: 'md' | 'docx' | 'json',
-  ) => void;
+  exportText: (name: string, text: string, format: 'md' | 'docx' | 'json', row?: DraftAsset) => void;
   setDrafts: (fn: (d: DraftAsset[]) => DraftAsset[]) => void;
   readOnly: boolean;
 }) {
@@ -2712,7 +2655,8 @@ function LibraryView({
   const current =
     selected && drafts.find((d) => d.id === selected.id)
       ? drafts.find((d) => d.id === selected.id)!
-      : selected;
+      : null;
+  const readOnly = locked || !!current?.editorialState || !!current?.imported;
   return (
     <main className="library-view">
       <div className="view-title">
@@ -2726,11 +2670,7 @@ function LibraryView({
       <div className="library-toolbar">
         <div className="library-tabs">
           {tabs.map(([id, label]) => (
-            <button
-              key={id}
-              className={filter === id ? 'active' : ''}
-              onClick={() => setFilter(id)}
-            >
+            <button key={id} className={filter === id ? 'active' : ''} onClick={() => setFilter(id)}>
               {label}
             </button>
           ))}
@@ -2747,10 +2687,7 @@ function LibraryView({
       <div className="library-subfilters">
         <label>
           主体
-          <select
-            value={entityFilter}
-            onChange={(e) => setEntityFilter(e.target.value)}
-          >
+          <select value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)}>
             <option value="ALL">全部</option>
             <option value="PERSONAL">个人 IP</option>
             <option value="ENTERPRISE">企业官号</option>
@@ -2758,10 +2695,7 @@ function LibraryView({
         </label>
         <label>
           状态
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="ALL">全部</option>
             <option value="STARRED">星标收藏</option>
             <option value="PUBLISHED">已发布</option>
@@ -2800,11 +2734,10 @@ function LibraryView({
                   <p>{d.content.slice(0, 92).replace(/\s/g, ' ')}</p>
                   <small>
                     {new Date(d.updatedAt).toLocaleDateString('zh-CN')} ·{' '}
-                    {d.entityType === 'ENTERPRISE' ? '企业官号' : '个人 IP'} ·{' '}
-                    {d.charCount} 字
+                    {d.entityType === 'ENTERPRISE' ? '企业官号' : '个人 IP'} · {d.charCount} 字
                   </small>
                 </div>
-                {!readOnly && (
+                {!locked && !d.imported && !d.editorialState && (
                   <button
                     className="star-button"
                     aria-label="星标"
@@ -2816,15 +2749,10 @@ function LibraryView({
                         updatedAt: Date.now(),
                       };
                       void db.draftAssets.put(next);
-                      setDrafts((all) =>
-                        all.map((x) => (x.id === d.id ? next : x)),
-                      );
+                      setDrafts((all) => all.map((x) => (x.id === d.id ? next : x)));
                     }}
                   >
-                    <Star
-                      size={15}
-                      fill={d.isStarred ? 'currentColor' : 'none'}
-                    />
+                    <Star size={15} fill={d.isStarred ? 'currentColor' : 'none'} />
                   </button>
                 )}
               </article>
@@ -2844,8 +2772,7 @@ function LibraryView({
             <>
               <div className="preview-meta">
                 <span>
-                  {current.entityType === 'ENTERPRISE' ? '企业官号' : '个人 IP'}{' '}
-                  · {current.platform}
+                  {current.entityType === 'ENTERPRISE' ? '企业官号' : '个人 IP'} · {current.platform}
                 </span>
                 {!readOnly && (
                   <button
@@ -2856,15 +2783,10 @@ function LibraryView({
                         isStarred: !current.isStarred,
                       };
                       void db.draftAssets.put(next);
-                      setDrafts((all) =>
-                        all.map((x) => (x.id === next.id ? next : x)),
-                      );
+                      setDrafts((all) => all.map((x) => (x.id === next.id ? next : x)));
                     }}
                   >
-                    <Star
-                      size={16}
-                      fill={current.isStarred ? 'currentColor' : 'none'}
-                    />
+                    <Star size={16} fill={current.isStarred ? 'currentColor' : 'none'} />
                   </button>
                 )}
               </div>
@@ -2879,9 +2801,7 @@ function LibraryView({
                     updatedAt: Date.now(),
                   };
                   setSelected(next);
-                  setDrafts((all) =>
-                    all.map((x) => (x.id === next.id ? next : x)),
-                  );
+                  setDrafts((all) => all.map((x) => (x.id === next.id ? next : x)));
                   void db.draftAssets.put(next);
                 }}
               />
@@ -2897,9 +2817,7 @@ function LibraryView({
                     updatedAt: Date.now(),
                   };
                   setSelected(next);
-                  setDrafts((all) =>
-                    all.map((x) => (x.id === next.id ? next : x)),
-                  );
+                  setDrafts((all) => all.map((x) => (x.id === next.id ? next : x)));
                   void db.draftAssets.put(next);
                 }}
               />
@@ -2912,14 +2830,10 @@ function LibraryView({
                     onChange={(e) => {
                       const next = {
                         ...current,
-                        status: (e.target.checked
-                          ? 'PUBLISHED'
-                          : 'DRAFT') as DraftStatus,
+                        status: (e.target.checked ? 'PUBLISHED' : 'DRAFT') as DraftStatus,
                       };
                       setSelected(next);
-                      setDrafts((all) =>
-                        all.map((x) => (x.id === next.id ? next : x)),
-                      );
+                      setDrafts((all) => all.map((x) => (x.id === next.id ? next : x)));
                       void db.draftAssets.put(next);
                     }}
                   />
@@ -2928,27 +2842,20 @@ function LibraryView({
                 <span>{current.charCount} 字</span>
               </div>
               <div className="draft-actions">
-                <button
-                  className="outline-button"
-                  onClick={() => copy(current.content)}
-                >
+                <button className="outline-button" onClick={() => copy(current.content)}>
                   <Clipboard size={14} />
                   复制
                 </button>
                 <button
                   className="outline-button"
-                  onClick={() =>
-                    exportText(current.title || '文稿', current.content, 'md')
-                  }
+                  onClick={() => exportText(current.title || '文稿', current.content, 'md', current)}
                 >
                   <ArrowDownToLine size={14} />
                   导出 Markdown
                 </button>
                 <button
                   className="outline-button"
-                  onClick={() =>
-                    exportText(current.title || '文稿', current.content, 'docx')
-                  }
+                  onClick={() => exportText(current.title || '文稿', current.content, 'docx', current)}
                 >
                   <FileText size={14} />
                   {desktopApi() ? '导出 DOCX' : '导出 Word (.doc)'}
@@ -2959,9 +2866,7 @@ function LibraryView({
                     onClick={async () => {
                       if (confirm('删除这份文稿资产？')) {
                         await removeDraft(current);
-                        setDrafts((all) =>
-                          all.filter((x) => x.id !== current.id),
-                        );
+                        setDrafts((all) => all.filter((x) => x.id !== current.id));
                         setSelected(null);
                       }
                     }}
@@ -3029,8 +2934,7 @@ function SkillsView({
       id: 'MEETING_ACTION',
       title: '决策待办拆解官',
       tag: '会议与沟通',
-      summary:
-        '整理会议纪要和沟通记录，提炼决策摘要、未决分歧、待办清单与群确认通知。',
+      summary: '整理会议纪要和沟通记录，提炼决策摘要、未决分歧、待办清单与群确认通知。',
     },
     {
       id: 'CONTRACT_AUDIT',
@@ -3096,9 +3000,7 @@ function SkillsView({
                 <LockKeyhole size={16} />
                 <div>
                   <strong>确认模型服务接收方</strong>
-                  <span>
-                    内部资料会发送至你配置的模型服务，请核对数据处理与保留规则。
-                  </span>
+                  <span>内部资料会发送至你配置的模型服务，请核对数据处理与保留规则。</span>
                 </div>
               </div>
               <input
@@ -3111,10 +3013,7 @@ function SkillsView({
           {chosen.id === 'CONTRACT_AUDIT' && (
             <label className="stance-select">
               审查立场
-              <select
-                value={stance}
-                onChange={(e) => setStance(e.target.value as '甲方' | '乙方')}
-              >
+              <select value={stance} onChange={(e) => setStance(e.target.value as '甲方' | '乙方')}>
                 <option>乙方</option>
                 <option>甲方</option>
               </select>
@@ -3140,28 +3039,16 @@ function SkillsView({
             }
           />
           <label className="review-check skill-review">
-            <input
-              type="checkbox"
-              checked={reviewed}
-              onChange={(e) => setReviewed(e.target.checked)}
-            />
-            <span>
-              我已确认输入内容可发送用于企业内部分析，并已移除无关敏感信息。
-            </span>
+            <input type="checkbox" checked={reviewed} onChange={(e) => setReviewed(e.target.checked)} />
+            <span>我已确认输入内容可发送用于企业内部分析，并已移除无关敏感信息。</span>
           </label>
           <div className="skill-submit-row">
             <span>
-              {activeKb?.entityType === 'ENTERPRISE'
-                ? '已挂载企业知识库'
-                : '尚未挂载企业知识库'}
+              {activeKb?.entityType === 'ENTERPRISE' ? '已挂载企业知识库' : '尚未挂载企业知识库'}
               {chosen.id !== 'MEETING_ACTION' &&
                 (!activeKb?.l2InternalContent ? ' · L2 缺失' : ' · L2 可用')}
             </span>
-            <button
-              className="primary-button"
-              disabled={busy || !input.trim()}
-              onClick={run}
-            >
+            <button className="primary-button" disabled={busy || !input.trim()} onClick={run}>
               {busy ? '正在分析…' : '开始分析'}
               <Send size={15} />
             </button>
@@ -3326,25 +3213,15 @@ function SettingsDialog({
                 value={apiKeyDraft}
                 onChange={(e) => setApiKeyDraft(e.target.value)}
                 placeholder={
-                  modelSettings?.hasKey
-                    ? '已安全保存；输入新值可替换'
-                    : '输入模型服务 API Key'
+                  modelSettings?.hasKey ? '已安全保存；输入新值可替换' : '输入模型服务 API Key'
                 }
               />
               {status && <p className="settings-status">{status}</p>}
               <div className="settings-actions">
-                <button
-                  className="outline-button"
-                  disabled={testing}
-                  onClick={() => void test()}
-                >
+                <button className="outline-button" disabled={testing} onClick={() => void test()}>
                   {testing ? '测试中…' : '测试连接'}
                 </button>
-                <button
-                  className="primary-button"
-                  disabled={saving}
-                  onClick={() => void save()}
-                >
+                <button className="primary-button" disabled={saving} onClick={() => void save()}>
                   {saving ? '保存中…' : '保存设置'}
                 </button>
               </div>
@@ -3364,9 +3241,7 @@ function SettingsDialog({
               </div>
               <div className="license-detail">
                 <span className="status-dot" />
-                {license?.ok
-                  ? `已激活 · 授权 ID ${license.license.id}`
-                  : '未激活'}
+                {license?.ok ? `已激活 · 授权 ID ${license.license.id}` : '未激活'}
                 {license?.ok && (
                   <small>
                     {license.license.expiresAt
@@ -3388,10 +3263,7 @@ function SettingsDialog({
                 授权到期后仍可查阅和导出本地资料。请联系管理员续期或重发授权。
               </p>
               {onRenew && (
-                <button
-                  className="outline-button backup-button"
-                  onClick={onRenew}
-                >
+                <button className="outline-button backup-button" onClick={onRenew}>
                   <KeyRound size={14} />
                   更新激活码
                 </button>
@@ -3413,14 +3285,14 @@ function SettingsDialog({
                 <label className="setting-toggle">
                   <span>
                     <strong>{isMac ? '关闭窗口时保留在菜单栏' : '关闭窗口时最小化到托盘'}</strong>
-                    <small>{isMac ? '从菜单栏或程序坞重新打开，按 ⌘Q 退出' : '通过托盘菜单继续使用'}</small>
+                    <small>
+                      {isMac ? '从菜单栏或程序坞重新打开，按 ⌘Q 退出' : '通过托盘菜单继续使用'}
+                    </small>
                   </span>
                   <input
                     type="checkbox"
                     checked={settings.minimizeToTray}
-                    onChange={(e) =>
-                      update({ minimizeToTray: e.target.checked })
-                    }
+                    onChange={(e) => update({ minimizeToTray: e.target.checked })}
                   />
                 </label>
                 <label className="setting-toggle">
@@ -3431,9 +3303,7 @@ function SettingsDialog({
                   <input
                     type="checkbox"
                     checked={settings.launchAtLogin}
-                    onChange={(e) =>
-                      update({ launchAtLogin: e.target.checked })
-                    }
+                    onChange={(e) => update({ launchAtLogin: e.target.checked })}
                   />
                 </label>
                 <label className="field-label">全局快捷键</label>
@@ -3444,18 +3314,24 @@ function SettingsDialog({
                 />
               </>
             )}
-            <button
-              className="outline-button backup-button"
-              onClick={exportAll}
-            >
+            {desktop && (
+              <button
+                className="outline-button backup-button"
+                onClick={() =>
+                  void desktopApi()!
+                    .backup('project')
+                    .catch((e) => alert(e.message))
+                }
+              >
+                导出当前项目备份 JSON
+              </button>
+            )}
+            <button className="outline-button backup-button" onClick={exportAll}>
               <ArrowDownToLine size={14} />
               导出本机数据备份 JSON
             </button>
             {desktop && (
-              <button
-                className="outline-button backup-button"
-                onClick={() => void clearCache()}
-              >
+              <button className="outline-button backup-button" onClick={() => void clearCache()}>
                 清理临时缓存
               </button>
             )}

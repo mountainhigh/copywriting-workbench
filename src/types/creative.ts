@@ -2,6 +2,7 @@ import type { EntityMode, KnowledgeBaseRecord, ContentPlatformMode } from './wor
 import type { LocalDocument } from './desktop';
 import type { InterviewRecord } from '../core/interview';
 import type { SourceItem } from '../core/sources';
+import type { Scope } from '../core/project';
 
 export interface BaseRow {
   id: string;
@@ -9,6 +10,7 @@ export interface BaseRow {
   entityMode: EntityMode;
   createdAt: number;
   updatedAt: number;
+  revision?: number;
 }
 export interface Revision {
   kbId?: string;
@@ -24,6 +26,15 @@ export interface Strategy extends BaseRow, Revision {
   revision: number;
 }
 export interface Topic extends BaseRow, Revision {
+  kind?: 'IMPORTED' | 'MANUAL' | 'AI' | 'LEGACY';
+  generationBatchId?: string;
+  edited?: boolean;
+  materialId?: string;
+  externalNo?: string;
+  originKey?: string;
+  series?: string;
+  tags?: string[];
+  sourceProgress?: string;
   title: string;
   angle: string;
   audience: string;
@@ -60,6 +71,9 @@ export interface CreationPlan extends BaseRow {
   strategyIds: string[];
 }
 export interface PlanEntry extends BaseRow, Revision {
+  workId?: string;
+  parentMaterialIds?: string[];
+  parentGrantDigests?: Record<string, string>;
   planId: string;
   date: string;
   title: string;
@@ -82,6 +96,8 @@ export type CreativeRows = {
   planEntries: PlanEntry[];
 };
 export type Page =
+  | 'project'
+  | 'writing'
   | 'home'
   | 'studio'
   | 'library'
@@ -93,6 +109,7 @@ export type Page =
   | 'interview'
   | 'strategies';
 export interface CreativeContext {
+  onProjectWrite?: (topicId: string, planEntryId?: string) => void;
   mode: EntityMode;
   kb: KnowledgeBaseRecord | null;
   rows: CreativeRows;
@@ -109,6 +126,7 @@ export interface CreativeContext {
   start(item: PlanEntry | Topic): Promise<void>;
 }
 export interface TaskRequest extends Revision {
+  scope?: Scope;
   task: string;
   requestId: string;
   mode: EntityMode;
