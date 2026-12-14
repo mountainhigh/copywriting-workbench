@@ -39,9 +39,10 @@ import { fileURLToPath } from 'node:url';
 // Vite bundles this shared ESM verifier into the CommonJS Electron main entry.
 // @ts-ignore The verifier is intentionally a standalone .mjs module.
 import { PRODUCT, verifyLicense } from '../starter-core/license/verify.mjs';
-import { parseKnowledgeBase } from '../src/core/kbParser';
+import { assertKnowledgeImport, containsIsolatedKnowledge, parseKnowledgeBase } from '../src/core/kbParser';
 import { buildEnterpriseSkillPrompt, buildWorkbenchSystemPrompt } from '../src/core/prompts';
 import { streamChatCompletion } from '../src/core/llmClient';
+import { formatDiagnostic } from '../src/core/diagnostics';
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_MODEL_NAME,
@@ -53,6 +54,7 @@ import type {
   GenerateRequest,
   LicenseStatus,
   ModelSettings,
+  QuickRefineId,
   ScopedSession,
   SessionScope,
   SettingsUpdate,
@@ -75,6 +77,14 @@ let quitting = false;
 let licenseTimer: ReturnType<typeof setTimeout> | undefined;
 const activeRequests = new Map<string, AbortController>();
 const lockedSessions = new Set<string>();
+type QuickRefineGrant = { context: string; answer: string };
+const quickRefineGrants = new Map<string, QuickRefineGrant>();
+let quickGrantRevision = 0;
+const quickRefinePrompts: Record<QuickRefineId, string> = {
+  deai: '去 AI 味：删掉书面套话和空洞连接词，改用自然短句，保留原有事实、结构和标题。',
+  conversational: '更口语：把已有成稿改成自然、克制、容易朗读的口语，保留原有事实、结构和标题。',
+  shorten30: '精简 30%：在不改变事实和结论的前提下压缩约 30%，保留关键事实、原有结构和标题。',
+};
 const reviewedDocumentPreviews = new Map<string, number>();
 type State = {
   schemaVersion?: number;
@@ -429,10 +439,29 @@ function normalizeBaseUrl(value: string) {
   if (u.href === REGISTER_KEY_URL) return DEFAULT_API_BASE_URL;
   return `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
 }
+function modelExists(body: unknown, model: string): boolean {
+  const ids = (body as { data?: Array<{ id?: unknown }> } | null)?.data;
+  return Array.isArray(ids) && ids.some((entry) => entry && entry.id === model);
+}
+async function testConfiguredModel(base: string, model: string, key: string, signal: AbortSignal) {
+  return fetch(`${base}/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: '回复 OK' }],
+      stream: false,
+      max_tokens: 1,
+      temperature: 0,
+    }),
+    signal,
+    redirect: 'manual',
+  });
+}
 function getKey(): string {
   if (state.keyEndpoint !== normalizeBaseUrl(publicSettings().apiBaseUrl))
-    throw new Error('模型地址已变更，请重新保存该地址对应的 API Key');
-  if (!decryptedApiKey) throw new Error('请先在设置中保存 API Key');
+    throw new Error(formatDiagnostic({ kind: 'apiKey' }));
+  if (!decryptedApiKey) throw new Error(formatDiagnostic({ kind: 'apiKey' }));
   return decryptedApiKey;
 }
 function publicSettings(): ModelSettings {
@@ -503,6 +532,8 @@ let sequence = 0;
 function invalidateRequests() {
   for (const c of activeRequests.values()) c.abort();
   reviewedDocumentPreviews.clear();
+  quickRefineGrants.clear();
+  quickGrantRevision++;
 }
 function switchProject(mode: EntityMode, id = defaultId(mode)) {
   const project = state.projectRegistry.find((p) => p.id === id && p.entityMode === mode);
@@ -885,23 +916,35 @@ function registerIpc() {
       response = await fetch(`${apiBaseUrl}/models`, options);
       if (response.status === 404 || response.status === 405) {
         await response.body?.cancel();
-        response = await fetch(`${apiBaseUrl}/chat/completions`, {
-          ...options,
-          method: 'POST',
-          body: JSON.stringify({
-            model: modelName,
-            messages: [{ role: 'user', content: '回复 OK' }],
-            stream: false,
-            max_tokens: 1,
-          }),
-        });
+        response = await testConfiguredModel(apiBaseUrl, modelName, key, options.signal);
+      } else if (response.status >= 300 && response.status < 400) {
+        const type = response.headers.get('content-type') ?? '';
+        await response.body?.cancel();
+        throw new Error(formatDiagnostic({ redirected: true, status: response.status, contentType: type }));
+      } else if (!response.ok) {
+        const status = response.status;
+        const type = response.headers.get('content-type') ?? '';
+        await response.body?.cancel();
+        throw new Error(formatDiagnostic({ status, contentType: type }));
+      } else if (/html/i.test(response.headers.get('content-type') ?? '')) {
+        const type = response.headers.get('content-type') ?? '';
+        await response.body?.cancel();
+        throw new Error(formatDiagnostic({ contentType: type }));
+      } else {
+        const body = await response.json().catch(() => null);
+        if (modelExists(body, modelName)) return '连接成功';
+        response = await testConfiguredModel(apiBaseUrl, modelName, key, options.signal);
       }
+      const type = response.headers.get('content-type') ?? '';
+      if (response.status >= 300 && response.status < 400)
+        throw new Error(formatDiagnostic({ redirected: true, status: response.status, contentType: type }));
+      if (!response.ok) throw new Error(formatDiagnostic({ status: response.status, contentType: type }));
+      if (/html/i.test(type)) throw new Error(formatDiagnostic({ contentType: type }));
       await response.body?.cancel();
-    } catch {
-      throw new Error('连接失败，请检查网络与模型服务地址');
+    } catch (error) {
+      if ((error as Error).message && /^(网络|API Key|软件|酒店|模型网关)/.test((error as Error).message)) throw error;
+      throw new Error(formatDiagnostic({ error }));
     }
-    if (!response.ok)
-      throw new Error(`连接失败（HTTP ${response.status}），请检查地址、密钥和模型配置`);
     return '连接成功';
   });
   handle('settings:clear-cache', async () => {
@@ -935,18 +978,19 @@ function registerIpc() {
   });
   handle('knowledge:preview', async (_e, doc, mode) => {
     validateDoc(doc, mode);
+    const owner = currentScope();
     const parsed = parseKnowledgeBase(
       doc.name,
       doc.text,
-      mode,
-      currentScope().workspaceId === defaultId(currentScope().entityMode),
+      mode ?? owner.entityMode,
+      owner.workspaceId === defaultId(owner.entityMode),
     );
+    assertKnowledgeImport(parsed, doc, false);
+    reviewedDocumentPreviews.clear();
     reviewedDocumentPreviews.set(
       documentReviewKey(doc, parsed.entityType),
       Date.now() + 10 * 60 * 1000,
     );
-    for (const [token, expires] of reviewedDocumentPreviews)
-      if (expires < Date.now()) reviewedDocumentPreviews.delete(token);
     return {
       ...parsed,
       id: 'preview',
@@ -963,18 +1007,15 @@ function registerIpc() {
     const parsed = parseKnowledgeBase(
       doc.name,
       doc.text,
-      mode,
-      currentScope().workspaceId === defaultId(currentScope().entityMode),
+      mode ?? owner.entityMode,
+      owner.workspaceId === defaultId(owner.entityMode),
     );
+    assertKnowledgeImport(parsed, doc, true);
     if (parsed.entityType !== owner.entityMode) throw Error('请切换到相应的主体后重新导入');
     const previewKey = documentReviewKey(doc, parsed.entityType);
     if ((reviewedDocumentPreviews.get(previewKey) ?? 0) < Date.now())
       throw new Error('请先预览并确认此版本的知识库内容');
     reviewedDocumentPreviews.delete(previewKey);
-    if (!parsed.l1PublicContent.trim() || /私有管理库.*完整访谈档案/.test(doc.text))
-      throw Error('资料无公开内容或为完整访谈档案，不能挂载');
-    if (parsed.entityType === 'ENTERPRISE' && !parsed.l1PublicContent)
-      throw new Error('无法识别明确的 L1 区域，拒绝保存为可用知识库');
     const record = {
       ...parsed,
       id: createHash('sha256').update(`${Date.now()}-${Math.random()}`).digest('hex').slice(0, 20),
@@ -1074,6 +1115,10 @@ function registerIpc() {
   });
   handle('generation:cancel', (_e, requestId: string) => {
     activeRequests.get(String(requestId))?.abort();
+  });
+  handle('generation:invalidate-quick-refine', () => {
+    quickRefineGrants.clear();
+    quickGrantRevision++;
   });
   handle('generation:start', async (event, request: GenerateRequest) => generate(event, request));
   handle('clipboard:copy', (_e, text) => {
@@ -1180,26 +1225,32 @@ function validateDoc(doc: any, mode?: string) {
   if (
     !doc ||
     typeof doc.name !== 'string' ||
+    !/\.(md|txt|docx)$/i.test(doc.name) ||
+    /[\0\r\n]/.test(doc.name) ||
     typeof doc.text !== 'string' ||
+    doc.text.includes('\0') ||
+    (doc.confirmFullText !== undefined && typeof doc.confirmFullText !== 'boolean') ||
     Buffer.byteLength(doc.text, 'utf8') > MAX_DOC_BYTES ||
     (mode !== undefined && !['PERSONAL', 'ENTERPRISE'].includes(mode))
   )
     throw new Error('文档内容或主体类型无效');
 }
 function documentReviewKey(doc: { name: string; text: string }, mode: string) {
-  return createHash('sha256').update(`${mode}\0${doc.name}\0${doc.text}`).digest('hex');
+  const { workspaceId, epoch } = currentScope();
+  return createHash('sha256').update(JSON.stringify([workspaceId, epoch, mode, doc.name, doc.text])).digest('hex');
 }
 async function requireLicense() {
   const license = await licenseStatus();
   if (!license.ok) {
     publishLicenseStatus(license);
-    throw new Error(license.reason || '请先激活软件');
+    throw new Error(formatDiagnostic({ kind: 'license' }));
   }
 }
 const L3 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L3\s*[-—：:].*$/im;
 const L2 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im;
 async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest): Promise<string> {
   const owner = currentScope();
+  const requestGrantRevision = quickGrantRevision;
   await requireLicense();
   await unlockApiKey();
   assertCurrent(owner);
@@ -1212,6 +1263,7 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     req.input.length > 50000 ||
     !Array.isArray(req.attachments) ||
     req.attachments.length > 5 ||
+    (req.quickRefine !== undefined && !Object.hasOwn(quickRefinePrompts, req.quickRefine)) ||
     req.reviewed !== true ||
     (req.stance !== undefined && !['甲方', '乙方'].includes(req.stance)) ||
     (req.refinement !== undefined &&
@@ -1240,9 +1292,20 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     .filter(Boolean)
     .join('\n\n');
   const endpoint = normalizeBaseUrl(publicSettings().apiBaseUrl);
-  if (!userContent.trim()) throw new Error('请输入创作素材');
+  const quickAction = req.quickRefine;
+  if (quickAction) {
+    if (req.input.trim() || attachments.length || req.refinement)
+      throw new Error('快捷改稿不接受新增文字或附件，请使用普通发送并完成审核');
+    const previous =
+      state.historyEndpoint?.[session.id] === endpoint ? state.history[session.id]?.at(-1) : undefined;
+    if (!previous || previous.role !== 'assistant' || !previous.content.trim())
+      throw new Error('没有可供快捷改稿的上一条回答，请先正常发送并审核');
+  }
+  if (!userContent.trim() && !quickAction) throw new Error('请输入创作素材');
   if (L3.test(userContent) || attachments.some((a) => L3.test(a.text)))
     throw new Error('内容含 L3 区域，禁止发送给模型');
+  if (containsIsolatedKnowledge(userContent))
+    throw new Error('内容含私有隔离区或未识别的分区标记，请只使用审核过的公开片段');
   const containsL2 = L2.test(userContent) || attachments.some((a) => L2.test(a.text));
   let allowL2 = false;
   if (session.purpose === 'internal') {
@@ -1271,19 +1334,21 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
       session.purpose === 'internal'
         ? buildEnterpriseSkillPrompt(session.skill!, kb, allowL2)
         : buildWorkbenchSystemPrompt(session.entityMode, session.platformMode, kb);
-    const user = [
+    const previousAnswer = quickAction ? history.at(-1)?.content ?? '' : '';
+    const user = quickAction
+      ? `以下是本会话上一条模型回答，请仅按指定风格调整，不新增事实、不扩展主题，保留原意和必要结构。\n\n【上一条回答】\n${previousAnswer}\n\n【固定改稿操作】\n${quickRefinePrompts[quickAction]}`
+      : [
       session.purpose === 'internal' && req.stance ? `审查立场：${req.stance}` : '',
       userContent,
       rules.length
         ? '【已审核表达方法，仅供参考，知识库事实和安全边界优先】' + JSON.stringify(rules)
         : '',
-    ]
+      ]
       .filter(Boolean)
       .join('\n\n');
-    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [
-      ...history,
-      { role: 'user', content: user },
-    ];
+    const messages: Array<{ role: 'user' | 'assistant'; content: string }> = quickAction
+      ? [{ role: 'user', content: user }]
+      : [...history, { role: 'user', content: user }];
     let output = '';
     const s = publicSettings();
     const before = getKey();
@@ -1298,6 +1363,30 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     ];
     if (session.purpose === 'public')
       await publicGuard(get, state.knowledge, JSON.stringify([messages, kb?.l1PublicContent]));
+    const grantContext = digest({
+      owner,
+      session: [session.id, session.workspaceId, session.entityMode, session.platformMode, session.purpose, session.skill, session.kbId],
+      kb: kb && [kb.id, kb.updatedAt, kb.reviewed, kb.l1PublicContent, kb.l2InternalContent],
+      endpoint,
+      model: s.modelName,
+      key: digest(before),
+      strategyIds: req.strategyIds ?? [],
+      strategyRules: rules,
+      l2Recipient: req.l2Recipient ? normalizeBaseUrl(req.l2Recipient) : '',
+    });
+    const currentGrant = quickRefineGrants.get(session.id);
+    const canAuthorizeQuickRefine =
+      session.purpose === 'public' &&
+      Boolean(kb?.reviewed && kb.l1PublicContent?.trim()) &&
+      attachments.length === 0 &&
+      !containsL2 &&
+      !allowL2;
+    const maySkipReview = Boolean(
+      canAuthorizeQuickRefine &&
+        quickAction &&
+        currentGrant?.context === grantContext &&
+        currentGrant.answer === digest(previousAnswer),
+    );
     const check = async () => {
       await requireLicense();
       if (session.purpose === 'public')
@@ -1313,14 +1402,21 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
         creative.current() !== session.entityMode
       )
         throw Error('已取消或上下文已变化，请重新确认');
+      if (quickGrantRevision !== requestGrantRevision)
+        throw Error('快捷改稿授权已失效，请重新审核');
+      if (maySkipReview && quickRefineGrants.get(session.id) !== currentGrant)
+        throw Error('快捷改稿授权已失效，请重新审核');
     };
-    await review(
-      win!,
-      session.purpose === 'public' ? '公开文案' : '企业内用',
-      endpoint + '/chat/completions · ' + s.modelName,
-      outgoing,
-      controller.signal,
-    );
+    const authorizedQuickRefine = maySkipReview
+      ? false
+      : await review(
+          win!,
+          session.purpose === 'public' ? '公开文案' : '企业内用',
+          endpoint + '/chat/completions · ' + s.modelName,
+          outgoing,
+          controller.signal,
+          { allowNextQuickRefine: canAuthorizeQuickRefine },
+        );
     await check();
     await streamChatCompletion(
       { ...s, apiKey: getKey() } as any,
@@ -1343,9 +1439,18 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     if (controller.signal.aborted) throw new Error('生成已取消');
     if (!output.trim()) throw new Error('模型未返回有效内容，请检查网关或稍后重试');
     await check();
-    state.history[session.id] = [...messages, { role: 'assistant' as const, content: output }].slice(
-      -24,
-    );
+    state.history[session.id] = [
+      ...history,
+      { role: 'user' as const, content: user },
+      { role: 'assistant' as const, content: output },
+    ].slice(-24);
+    if (quickAction && maySkipReview) {
+      quickRefineGrants.set(session.id, { context: grantContext, answer: digest(output) });
+    } else if (authorizedQuickRefine && canAuthorizeQuickRefine && quickGrantRevision === requestGrantRevision) {
+      quickRefineGrants.set(session.id, { context: grantContext, answer: digest(output) });
+    } else if (!quickAction) {
+      quickRefineGrants.delete(session.id);
+    }
     state.historyEndpoint ??= {};
     state.historyEndpoint[session.id] = endpoint;
     session.updatedAt = Date.now();

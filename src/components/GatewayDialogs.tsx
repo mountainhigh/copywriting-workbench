@@ -8,6 +8,7 @@ import {
 import {
   ArrowUpRight,
   Building2,
+  CheckCircle2,
   KeyRound,
   LockKeyhole,
   Settings2,
@@ -17,6 +18,21 @@ import { ENTERPRISE_CONSULTATION_TEXT, isGatewayKey } from '../core/config';
 import type { ModelSettings } from '../types/desktop';
 
 type Endpoint = Pick<ModelSettings, 'apiBaseUrl' | 'modelName'>;
+
+export function SetupSteps({ activated, connected = false }: { activated: boolean; connected?: boolean }) {
+  return (
+    <ol className="setup-steps" aria-label="工作台上手步骤">
+      <li className={activated ? 'setup-complete' : ''} aria-current={!activated ? 'step' : undefined}>
+        {activated ? <CheckCircle2 size={16} aria-label="已完成" /> : <span aria-hidden>①</span>}
+        离线授权激活
+      </li>
+      <li className={connected ? 'setup-complete' : ''} aria-current={activated && !connected ? 'step' : undefined}>
+        {connected ? <CheckCircle2 size={16} aria-label="已完成" /> : <span aria-hidden>②</span>}
+        配置模型并测试连接
+      </li>
+    </ol>
+  );
+}
 
 export function GatewayDialog({
   id,
@@ -60,14 +76,20 @@ export function GatewayDialog({
 export function KeyOnboarding({
   settings,
   replacement,
+  savedKey,
   onSave,
+  onTest,
+  onComplete,
   onRegister,
   onDemo,
   close,
 }: {
   settings: Endpoint;
   replacement: boolean;
+  savedKey: boolean;
   onSave: (key: string, endpoint: Endpoint) => Promise<void>;
+  onTest: () => Promise<void>;
+  onComplete: () => void;
   onRegister: () => void;
   onDemo: () => void;
   close?: () => void;
@@ -76,19 +98,28 @@ export function KeyOnboarding({
   const [endpoint, setEndpoint] = useState(settings);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    if (!connected) return;
+    const timer = window.setTimeout(onComplete, 500);
+    return () => clearTimeout(timer);
+  }, [connected, onComplete]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = key.trim();
-    if (!isGatewayKey(value)) {
-      setError('请输入 sk- 开头的专属通行 Key。');
+    const retry = !value && savedKey;
+    if (!retry && !isGatewayKey(value)) {
+      setError('API Key 无效或未填写。请完整粘贴 sk- 开头的 Key，检查是否多粘贴了空格。');
       return;
     }
     setBusy(true);
     setError('');
     try {
-      await onSave(value, endpoint);
+      if (retry) await onTest();
+      else await onSave(value, endpoint);
       setKey('');
+      setConnected(true);
     } catch (failure) {
       setError(
         failure instanceof Error ? failure.message : '保存 Key 失败，请重试。'
@@ -104,9 +135,12 @@ export function KeyOnboarding({
         <KeyRound size={23} />
       </div>
       <h2 id="gateway-activation-title">
-        {replacement ? '更换 API Key' : '激活工作台'}
+        {replacement ? '更换 API Key' : '连接模型服务'}
       </h2>
-      <p className="gateway-intro">绑定通行 Key，连接你的模型服务。</p>
+      {!replacement && <SetupSteps activated connected={connected} />}
+      <p className="gateway-intro">
+        {savedKey && !replacement ? '可以重新测试已保存的 Key，也可以填入新 Key。' : '粘贴模型 API Key，然后测试连接。'}
+      </p>
       <form
         className="gateway-key-form"
         onSubmit={(event) => void submit(event)}
@@ -122,7 +156,6 @@ export function KeyOnboarding({
           value={key}
           onChange={(event) => setKey(event.target.value)}
           autoFocus
-          required
         />
         {error && (
           <p className="gateway-error" role="alert">
@@ -132,12 +165,12 @@ export function KeyOnboarding({
         <button
           type="submit"
           className="primary-button gateway-main-action"
-          disabled={busy}
+          disabled={busy || connected}
         >
-          {busy ? '正在绑定…' : replacement ? '保存新 Key' : '立即激活使用'}
+          {connected ? '连接成功' : busy ? '正在测试连接…' : '一键测通'}
         </button>
         <button type="button" className="gateway-link" onClick={onRegister}>
-          还没 Key？30 秒前往官网领取 10 元试用额度 <ArrowUpRight size={14} />
+          前往官网获取 API Key <ArrowUpRight size={14} />
         </button>
         <details className="gateway-advanced">
           <summary>高级设置（自定义网关地址与模型）</summary>

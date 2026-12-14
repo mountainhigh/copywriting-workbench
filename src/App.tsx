@@ -76,10 +76,11 @@ import type {
   ModelSettings,
   ScopedSession,
 } from './types/desktop';
-import { parseOutputToCards } from './core/outputParser';
+import { parseOutputToCards, voiceoverCopy } from './core/outputParser';
+import { RiskMarkdown } from './components/RiskMarkdown';
 import { QUICK_REFINE_PROMPTS } from './core/prompts';
 import { MarkdownText } from './components/MarkdownText';
-import { EnterpriseEditionDialog, KeyOnboarding } from './components/GatewayDialogs';
+import { EnterpriseEditionDialog, KeyOnboarding, SetupSteps } from './components/GatewayDialogs';
 import {
   DEFAULT_API_BASE_URL,
   DEFAULT_MODEL_NAME,
@@ -94,6 +95,9 @@ const desktopName = isMac ? 'macOS' : 'Windows';
 type BrowserRuntime = (typeof import('./core/webRuntime'))['webRuntime'];
 let browserRuntime: BrowserRuntime | undefined;
 const api = () => desktopApi() ?? browserRuntime;
+const invalidateQuickRefine = () => {
+  void desktopApi()?.invalidateQuickRefine().catch(() => undefined);
+};
 const uid = () =>
   typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -101,6 +105,12 @@ const uid = () =>
         byte.toString(16).padStart(2, '0'),
       ).join('');
 const DEMO_KEY = 'workbench_local_demo';
+const MODEL_CHECK_PENDING = 'cw-model-check-pending';
+const quickRefineActions = {
+  '去 AI 味': 'deai',
+  '更口语': 'conversational',
+  '精简 30%': 'shorten30',
+} as const;
 
 function takeVipLink() {
   const hash = new URLSearchParams(window.location.hash.slice(1));
@@ -141,6 +151,7 @@ function initializeGateway() {
         minimizeToTray: saved.minimizeToTray,
         launchAtLogin: saved.launchAtLogin,
       });
+      localStorage.setItem(MODEL_CHECK_PENDING, '1');
       return {
         model,
         message: '✅ 已自动绑定您的专属 VIP 额度',
@@ -174,7 +185,10 @@ export default function App() {
   const switching = useRef(false);
   const [initialPage, setInitial] = useState<Page>();
   const [expired, setExpired] = useState(false);
-  async function change(mode: EntityMode, id?: string, page?: Page, readOnly = false) {
+  const incomingKnowledge = useRef<LocalDocument>();
+  async function change(
+    mode: EntityMode, id?: string, page?: Page, readOnly = false, document?: LocalDocument,
+  ) {
     if (switching.current || !canLeave()) return;
     const target =
       id ??
@@ -192,6 +206,7 @@ export default function App() {
       gatewayStartup = undefined;
       localStorage.setItem('cw-mode', mode);
       if (mode === 'PERSONAL') localStorage.setItem('cw-personal-project', target);
+      incomingKnowledge.current = document;
       setInitial(page);
       setExpired(readOnly);
       setScope(next);
@@ -206,6 +221,7 @@ export default function App() {
       change={change}
       initialPage={initialPage}
       expired={expired}
+      incomingKnowledge={incomingKnowledge}
     />
   );
 }
@@ -214,11 +230,15 @@ function Workspace({
   change,
   initialPage,
   expired,
+  incomingKnowledge,
 }: {
   owner: Scope;
-  change: (mode: EntityMode, id?: string, page?: Page, readOnly?: boolean) => Promise<void>;
+  change: (
+    mode: EntityMode, id?: string, page?: Page, readOnly?: boolean, document?: LocalDocument,
+  ) => Promise<void>;
   initialPage?: Page;
   expired: boolean;
+  incomingKnowledge: { current: LocalDocument | undefined };
 }) {
   const { workspaceId } = owner;
   const [writingStart, setWritingStart] = useState<{
@@ -242,6 +262,9 @@ function Workspace({
 
   const [enterpriseOpen, setEnterpriseOpen] = useState(false);
   const [keyDialog, setKeyDialog] = useState(false);
+  const [modelCheckPending, setModelCheckPending] = useState(
+    () => localStorage.getItem(MODEL_CHECK_PENDING) === '1',
+  );
   const [demoMode, setDemoMode] = useState(() => {
     try {
       return !desktopApi() || localStorage.getItem(DEMO_KEY) === '1';
@@ -253,11 +276,11 @@ function Workspace({
     if (expired) return 'library';
     if (initialPage) return initialPage;
     const saved = localStorage.getItem('cw-page');
-    if (saved === 'interview' && localStorage.getItem('cw-mode') === 'ENTERPRISE') return 'home';
-    return destinations.some(([id]) => id === saved) || ['studio', 'library'].includes(saved || '')
-      ? (saved as Page)
-      : 'home';
+    return saved === 'library' ? 'library' : 'studio';
   });
+  const [advancedOpen, setAdvancedOpen] = useState(
+    () => view === 'project' || view === 'writing' || destinations.some(([id]) => id === view),
+  );
 
   const [platform, setPlatform] = useState<ContentPlatformMode>('ALL_IN_ONE');
   const [purpose, setPurpose] = useState<'public' | 'internal'>('public');
@@ -290,6 +313,8 @@ function Workspace({
   } | null>(null);
   const [kbEditable, setKbEditable] = useState('');
   const [kbDirty, setKbDirty] = useState(false);
+  const [kbFullTextConfirmed, setKbFullTextConfirmed] = useState(false);
+  const [kbSaving, setKbSaving] = useState(false);
   const [skillInput, setSkillInput] = useState('');
   const [skillOutput, setSkillOutput] = useState('');
   const [skillRecipient, setSkillRecipient] = useState('');
@@ -322,6 +347,18 @@ function Workspace({
       launchAtLogin: model.launchAtLogin,
     });
   }, []);
+  const markModelPending = () => {
+    localStorage.setItem(MODEL_CHECK_PENDING, '1');
+    setModelCheckPending(true);
+  };
+  const clearModelPending = () => {
+    localStorage.removeItem(MODEL_CHECK_PENDING);
+    setModelCheckPending(false);
+  };
+  const applySettingsSave = (model: ModelSettings) => {
+    if (model.hasKey && !modelSettings?.hasKey) markModelPending();
+    applyModel(model);
+  };
 
   const refreshLocal = useCallback(async (preferred?: EntityMode) => {
     const [kbs, sess, assets, ideas] = await Promise.all([
@@ -350,6 +387,7 @@ function Workspace({
         if (!active) return;
         if (result.model) {
           applyModel(result.model);
+          setModelCheckPending(localStorage.getItem(MODEL_CHECK_PENDING) === '1');
         }
         if (result.message) setToast(result.message);
         if (result.enterprise) {
@@ -420,6 +458,19 @@ function Workspace({
       ?.openGatewayPage(page)
       .catch(() => setToast('无法打开官网'));
   };
+  const testGatewayKey = async () => {
+    const desktop = desktopApi();
+    if (!desktop) throw new Error('请在桌面客户端测试模型连接。');
+    await desktop.testConnection();
+  };
+  const finishGatewaySetup = () => {
+    clearModelPending();
+    setDemoMode(false);
+    setDemoMessages([]);
+    setKeyDialog(false);
+    if (!modelSettings?.hasKey || modelCheckPending) setView('studio');
+    setToast('离线授权已激活 · 模型连接成功');
+  };
   const saveGatewayKey = async (
     key: string,
     endpoint: Pick<LocalSettings, 'apiBaseUrl' | 'modelName'>,
@@ -429,13 +480,11 @@ function Workspace({
     const model = await runtime.saveSettings({
       ...settings,
       ...endpoint,
-      apiKey: key,
+      apiKey: key.trim(),
     });
+    markModelPending();
     applyModel(model);
-    setDemoMode(false);
-    setDemoMessages([]);
-    setKeyDialog(false);
-    setToast('通行 Key 已绑定。');
+    await testGatewayKey();
   };
 
   const [rows, setRows] = useState(emptyRows);
@@ -488,6 +537,8 @@ function Workspace({
       return;
     }
     if (page !== view && !canLeave()) return;
+    if (page === 'project' || page === 'writing' || destinations.some(([id]) => id === page))
+      setAdvancedOpen(true);
     if (request.current) void desktopApi()?.cancelGeneration(request.current);
     setPurpose('public');
     setSkill(undefined);
@@ -558,7 +609,7 @@ function Workspace({
       const preview = await desktop.previewKnowledge(doc, 'PERSONAL');
       if (preview.entityType !== 'PERSONAL' || preview.l1PublicContent !== doc.text.trim())
         throw Error('请移除企业分区或私有内容后重试');
-      const saved = await desktop.saveKnowledge(doc, 'PERSONAL');
+      const saved = await desktop.saveKnowledge({ ...doc, confirmFullText: true }, 'PERSONAL');
       await db.transaction('rw', db.knowledgeBases, async () => {
         await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
         await db.knowledgeBases.add({ ...saved, isActive: true });
@@ -684,6 +735,9 @@ function Workspace({
     setDemoMessages([]);
   }, [entity, platform]);
 
+  const strategyScope = JSON.stringify(strategyIds);
+  useEffect(invalidateQuickRefine, [activeKb?.id, activeKb?.updatedAt, platform, purpose, skill, strategyScope]);
+
   useEffect(() => {
     if (!session) return;
     let current = true;
@@ -714,7 +768,7 @@ function Workspace({
         setActivationCode('');
         setRenewing(false);
         setExistingOnly(false);
-        setView('home');
+        setView('studio');
       }
     } catch (err) {
       setActivationError((err as Error).message);
@@ -729,15 +783,25 @@ function Workspace({
       return;
     }
     try {
-      const record = await api()!.previewKnowledge(document);
-      if (record.entityType !== entity) throw Error('此文档属于另一主体，请切换到相应工作区后重新导入');
+      const record = await api()!.previewKnowledge(document, entity);
+      if (record.entityType !== entity) {
+        await change(record.entityType, undefined, 'studio', false, document);
+        return;
+      }
       setKbPreview({ document, record, mode: record.entityType });
       setKbEditable(document.text);
       setKbDirty(false);
+      setKbFullTextConfirmed(false);
     } catch (e) {
       setToast((e as Error).message || '无法解析文件，请检查文档内容');
     }
   };
+  useEffect(() => {
+    if (!gatewayReady || !authorized || !incomingKnowledge.current) return;
+    const document = incomingKnowledge.current;
+    incomingKnowledge.current = undefined;
+    void importKb(document);
+  }, [gatewayReady, authorized]);
   const pickKb = async () => {
     try {
       const desktop = desktopApi();
@@ -765,37 +829,41 @@ function Workspace({
     }
   };
   const saveKb = async () => {
-    if (!api() || !kbPreview || kbDirty) {
+    if (kbSaving) return;
+    if (!api() || !kbPreview || kbDirty ||
+        (kbPreview.record.requiresFullTextConfirmation && !kbFullTextConfirmed)) {
       setToast('内容已修改，请重新解析并检查知识库分区后再保存。');
       return;
     }
+    setKbSaving(true);
     try {
-      const doc = { ...kbPreview.document, text: kbEditable };
+      const doc = { ...kbPreview.document, text: kbEditable, confirmFullText: kbFullTextConfirmed };
       const saved = await api()!.saveKnowledge(doc, kbPreview.mode);
+      assertCurrent(owner);
       await db.transaction('rw', db.knowledgeBases, async () => {
         await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
         await db.knowledgeBases.put({ ...saved, isActive: true });
       });
       setKbPreview(null);
-      setEntity(saved.entityType);
       await refreshLocal(saved.entityType);
       setToast('知识库已保存并设为当前工作区');
     } catch (err) {
       setToast((err as Error).message || '知识库未保存');
+    } finally {
+      setKbSaving(false);
     }
   };
   const reparseKb = async () => {
     if (!api() || !kbPreview) return;
     try {
       const document = { ...kbPreview.document, text: kbEditable };
-      const record = await api()!.previewKnowledge(document, kbPreview.mode);
-      setKbPreview({ document, record, mode: kbPreview.mode });
-      setKbDirty(false);
+      await importKb(document);
     } catch (err) {
       setToast((err as Error).message || '重新解析失败');
     }
   };
   const selectKb = async (kb: KnowledgeBaseRecord) => {
+    if (kb.id !== activeKb?.id) invalidateQuickRefine();
     await db.transaction('rw', db.knowledgeBases, async () => {
       await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
       await db.knowledgeBases.update(kb.id, { isActive: true });
@@ -817,6 +885,7 @@ function Workspace({
 
   const addAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files || [])];
+    if (files.length) invalidateQuickRefine();
     const docs: LocalDocument[] = [];
     for (const file of files) {
       try {
@@ -834,13 +903,19 @@ function Workspace({
     setReviewed(false);
     e.target.value = '';
   };
-  const sendMessage = async (text = input, quickRefine = false) => {
+  const sendMessage = async (
+    text = input,
+    quickRefine: boolean | (typeof quickRefineActions)[keyof typeof quickRefineActions] = false,
+  ) => {
     const value = text.trim();
     if (!value || busy) return;
     if (!authorized) {
-      setToast('请先激活软件，再开始创作。');
+      setToast('软件未激活。请从激活入口完成离线授权。');
       return;
     }
+    const quickAction = typeof quickRefine === 'string' && attachments.length === 0
+      ? quickRefine
+      : undefined;
     if (demoMode) {
       const content = demoCopy(platform);
       const createdAt = Date.now();
@@ -868,7 +943,7 @@ function Workspace({
       return;
     }
     const runtime = api();
-    if (!modelSettings?.hasKey || !runtime) {
+    if (!modelSettings?.hasKey || modelCheckPending || !runtime) {
       setKeyDialog(true);
       return;
     }
@@ -931,9 +1006,10 @@ function Workspace({
       const full = await runtime.generate({
         requestId,
         sessionId: current.id,
-        input: value,
+        input: quickAction ? '' : value,
+        ...(quickAction ? { quickRefine: quickAction } : {}),
         strategyIds,
-        attachments: quickRefine ? [] : attachments,
+        attachments,
         reviewed: true,
         ...(purpose === 'internal' && l2Recipient.trim() ? { l2Recipient: l2Recipient.trim() } : {}),
       });
@@ -968,7 +1044,7 @@ function Workspace({
       });
       setSession(updated);
       setSessions((all) => [updated, ...all.filter((s) => s.id !== updated.id)]);
-      if (!quickRefine) {
+      if (!quickRefine || attachments.length > 0) {
         setAttachments([]);
         setReviewed(false);
       }
@@ -1069,14 +1145,22 @@ function Workspace({
     await db.inspirations.update(item.id, { isConverted: true });
     setInspirations((all) => all.map((x) => (x.id === item.id ? { ...x, isConverted: true } : x)));
   };
-  const copy = async (text: string) => {
+  const copy = async (text: string, success = '已复制') => {
     try {
       if (api()) await api()!.copy(text);
       else await navigator.clipboard.writeText(text);
-      setToast('已复制');
+      setToast(success);
     } catch {
       setToast('复制失败，请检查剪贴板权限');
     }
+  };
+  const copyVoiceover = (text: string) => {
+    const cleaned = voiceoverCopy(text);
+    if (!cleaned.content) {
+      setToast('这张卡片没有可复制的口播正文。');
+      return;
+    }
+    void copy(cleaned.content, cleaned.toast);
   };
   const exportText = async (
     name: string,
@@ -1215,6 +1299,7 @@ function Workspace({
     }
   };
   const openSession = (item: ChatSession) => {
+    if (item.id !== session?.id) invalidateQuickRefine();
     origin.current = {
       originTopicId: item.originTopicId,
       originPlanEntryId: item.originPlanEntryId,
@@ -1239,7 +1324,7 @@ function Workspace({
 
   const runSkill = async () => {
     if (!authorized) {
-      setToast('请先激活软件，再使用企业助手。');
+      setToast('软件未激活。请从激活入口完成离线授权。');
       return;
     }
     if (!skillInput.trim()) {
@@ -1251,7 +1336,7 @@ function Workspace({
       return;
     }
     const runtime = api();
-    if (!modelSettings?.hasKey || !runtime) {
+    if (!modelSettings?.hasKey || modelCheckPending || !runtime) {
       setKeyDialog(true);
       return;
     }
@@ -1359,7 +1444,7 @@ function Workspace({
         closeSettings={() => setSettingsOpen(false)}
         settings={settings}
         modelSettings={modelSettings}
-        onModelSaved={applyModel}
+        onModelSaved={applySettingsSave}
         apiKeyDraft={apiKeyDraft}
         setApiKeyDraft={setApiKeyDraft}
       />
@@ -1522,35 +1607,6 @@ function Workspace({
       )}
       <div className="workspace-shell">
         <nav className="nav-rail" aria-label="主导航">
-          {!existingOnly &&
-            destinations.map(([page, label, Icon]) =>
-              page === 'interview' && entity !== 'PERSONAL' ? null : (
-                <button key={page} className={view === page ? 'active' : ''} onClick={() => go(page)}>
-                  <Icon size={18} />
-                  <span>{label}</span>
-                </button>
-              ),
-            )}
-          {enabled && !existingOnly && entity === 'PERSONAL' && (
-            <>
-              <button className={view === 'project' ? 'active' : ''} onClick={() => go('project')}>
-                <Folders size={18} />
-                <span>项目资料</span>
-              </button>
-              <button
-                className={view === 'writing' ? 'active' : ''}
-                onClick={() => {
-                  if (view !== 'writing') {
-                    setWritingStart({});
-                    go('writing');
-                  }
-                }}
-              >
-                <NotebookPen size={18} />
-                <span>项目创作</span>
-              </button>
-            </>
-          )}
           {!existingOnly && (
             <button
               className={view === 'studio' ? 'active' : ''}
@@ -1559,12 +1615,12 @@ function Workspace({
               }}
             >
               <WandSparkles size={19} />
-              <span>文案台</span>
+              <span>三端文案工作台</span>
             </button>
           )}
           <button className={view === 'library' ? 'active' : ''} onClick={() => go('library')}>
             <Archive size={19} />
-            <span>文稿库</span>
+            <span>文稿资产库</span>
           </button>
           {!existingOnly && (
             <button
@@ -1585,8 +1641,50 @@ function Workspace({
               }}
             >
               <Sparkles size={19} />
-              <span>企业助手</span>
+              <span>企业高效助手</span>
             </button>
+          )}
+          {!existingOnly && (
+            <>
+              <button
+                className="advanced-nav-toggle"
+                aria-controls="advanced-navigation"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((open) => !open)}
+              >
+                <ChevronDown size={15} className={advancedOpen ? 'advanced-chevron open' : 'advanced-chevron'} />
+                <span>进阶创作中心<br />（V1.3）</span>
+              </button>
+              <div className="advanced-nav" id="advanced-navigation" hidden={!advancedOpen}>
+                {destinations.map(([page, label, Icon]) =>
+                  page === 'interview' && entity !== 'PERSONAL' ? null : (
+                    <button key={page} className={view === page ? 'active' : ''} onClick={() => go(page)}>
+                      <Icon size={18} />
+                      <span>{label}</span>
+                    </button>
+                  ),
+                )}
+                {enabled && entity === 'PERSONAL' && (
+                  <>
+                    <button className={view === 'project' ? 'active' : ''} onClick={() => go('project')}>
+                      <Folders size={18} />
+                      <span>项目资料</span>
+                    </button>
+                    <button
+                      className={view === 'writing' ? 'active' : ''}
+                      onClick={() => {
+                        if (view === 'writing') return;
+                        setWritingStart({});
+                        go('writing');
+                      }}
+                    >
+                      <NotebookPen size={18} />
+                      <span>项目创作</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
           )}
           <div className="rail-bottom">
             <button onClick={() => setSettingsOpen(true)} aria-label="系统设置">
@@ -1993,6 +2091,7 @@ function Workspace({
                         <button
                           type="button"
                           onClick={() => {
+                            invalidateQuickRefine();
                             setAttachments((all) => all.filter((_, index) => index !== i));
                             setReviewed(false);
                           }}
@@ -2101,7 +2200,11 @@ function Workspace({
                           <OutputCardView
                             key={card.id}
                             card={card}
-                            onCopy={() => void copy(card.content)}
+                            onCopy={() =>
+                              card.cardType === 'VIDEO_CLEAN_VOICEOVER'
+                                ? copyVoiceover(card.content)
+                                : void copy(card.content)
+                            }
                             copyText={(text) => void copy(text)}
                             onSave={() => void saveAsset(card)}
                           />
@@ -2114,7 +2217,10 @@ function Workspace({
                             <button
                               key={label}
                               disabled={busy}
-                              onClick={() => void sendMessage(QUICK_REFINE_PROMPTS[label], true)}
+                              onClick={() => void sendMessage(
+                                QUICK_REFINE_PROMPTS[label],
+                                quickRefineActions[label as keyof typeof quickRefineActions] ?? true,
+                              )}
                             >
                               {label}
                             </button>
@@ -2206,7 +2312,8 @@ function Workspace({
           }}
           settings={settings}
           modelSettings={modelSettings}
-          onModelSaved={applyModel}
+          onModelSaved={applySettingsSave}
+          onConnectionVerified={clearModelPending}
           apiKeyDraft={apiKeyDraft}
           setApiKeyDraft={setApiKeyDraft}
           license={license}
@@ -2227,34 +2334,39 @@ function Workspace({
         !settingsOpen &&
         enabled &&
         !enterpriseOpen &&
-        (keyDialog || (view === 'studio' && !demoMode && !modelSettings?.hasKey)) && (
+        (keyDialog || (!demoMode && (!modelSettings?.hasKey || modelCheckPending))) && (
           <KeyOnboarding
             settings={settings}
-            replacement={Boolean(modelSettings?.hasKey)}
+            replacement={keyDialog && Boolean(modelSettings?.hasKey) && !modelCheckPending}
+            savedKey={Boolean(modelSettings?.hasKey)}
             onSave={saveGatewayKey}
+            onTest={testGatewayKey}
+            onComplete={finishGatewaySetup}
             onRegister={() => openGatewayPage('register')}
             onDemo={() => {
               setDemoMode(true);
               setKeyDialog(false);
             }}
             close={
-              keyDialog && (demoMode || modelSettings?.hasKey) ? () => setKeyDialog(false) : undefined
+              keyDialog && (demoMode || (modelSettings?.hasKey && !modelCheckPending))
+                ? () => setKeyDialog(false)
+                : undefined
             }
           />
         )}
       {kbPreview && (
         <KbReviewDialog
           preview={kbPreview}
-          setPreview={(next) => {
-            setKbPreview(next);
-            setKbDirty(true);
-          }}
+          fullTextConfirmed={kbFullTextConfirmed}
+          onConfirmFullText={setKbFullTextConfirmed}
           text={kbEditable}
           setText={(next) => {
             setKbEditable(next);
             setKbDirty(true);
+            setKbFullTextConfirmed(false);
           }}
           dirty={kbDirty}
+          saving={kbSaving}
           onReparse={reparseKb}
           onSave={saveKb}
           onCancel={() => setKbPreview(null)}
@@ -2369,6 +2481,7 @@ function ActivationPage(props: {
           </div>
           <span className="eyebrow">软件授权</span>
           <h2>激活你的工作台</h2>
+          <SetupSteps activated={false} />
           <p>将设备码提供给管理员获取激活码。授权和模型 API Key 独立管理。</p>
           <label className="field-label">本机设备码</label>
           <div className="device-code-field">
@@ -2433,10 +2546,12 @@ function ActivationPage(props: {
 
 function KbReviewDialog({
   preview,
-  setPreview,
+  fullTextConfirmed,
+  onConfirmFullText,
   text,
   setText,
   dirty,
+  saving,
   onReparse,
   onSave,
   onCancel,
@@ -2446,21 +2561,18 @@ function KbReviewDialog({
     record: KnowledgeBaseRecord;
     mode: EntityMode;
   };
-  setPreview: (
-    p: {
-      document: LocalDocument;
-      record: KnowledgeBaseRecord;
-      mode: EntityMode;
-    } | null,
-  ) => void;
+  fullTextConfirmed: boolean;
+  onConfirmFullText: (checked: boolean) => void;
   text: string;
   setText: (v: string) => void;
   dirty: boolean;
+  saving: boolean;
   onReparse: () => void;
   onSave: () => void;
   onCancel: () => void;
 }) {
-  const invalid = preview.mode === 'ENTERPRISE' && !preview.record.l1PublicContent;
+  const invalid = !preview.record.l1PublicContent;
+  const requiresFullText = preview.record.requiresFullTextConfirmation === true;
   return (
     <div className="modal-backdrop">
       <section
@@ -2474,40 +2586,21 @@ function KbReviewDialog({
             <span className="eyebrow">知识库导入</span>
             <h2 id="kb-review-title">检查知识库分区</h2>
           </div>
-          <button className="icon-button" onClick={onCancel} aria-label="关闭">
+          <button className="icon-button" onClick={onCancel} disabled={saving} aria-label="关闭">
             <X size={18} />
           </button>
         </div>
         <div className="review-alert">
           <ShieldCheck size={17} />
-          <p>
-            导入内容在保存前不会挂载到会话。请确认主体识别和公开区边界；无法识别时，修订文档并添加明确的{' '}
-            <code>## L1-对外品宣区</code> 标题。
-          </p>
-        </div>
-        <label className="field-label">主体识别</label>
-        <div className="mode-control review-mode">
-          <button
-            className={preview.mode === 'PERSONAL' ? 'selected' : ''}
-            disabled={preview.record.entityType === 'ENTERPRISE'}
-            onClick={() => setPreview({ ...preview, mode: 'PERSONAL' })}
-          >
-            个人资料
-          </button>
-          <button
-            className={preview.mode === 'ENTERPRISE' ? 'selected' : ''}
-            onClick={() => setPreview({ ...preview, mode: 'ENTERPRISE' })}
-          >
-            企业资料
-          </button>
+          <p>{requiresFullText
+            ? '未检测到 L2 隔离分区，请确认以下全文均为可对外公开的 L1 内容。'
+            : '请核对主体和下方 L1 预览。导入确认前，文档不会挂载到会话。'}</p>
         </div>
         <div className={`partition-summary ${invalid ? 'partition-invalid' : ''}`}>
           <strong>
             {invalid
-              ? '企业公开区未识别'
-              : preview.mode === 'ENTERPRISE'
-                ? '企业资料 · L1 公开区已识别'
-                : '个人资料 · 导入后逐次审核素材'}
+              ? '未识别到可用 L1 内容'
+              : preview.mode === 'ENTERPRISE' ? '企业官号 · L1 预览' : '个人 IP · L1 预览'}
           </strong>
           <span>
             {invalid
@@ -2515,22 +2608,35 @@ function KbReviewDialog({
               : `文档 ${preview.document.name} · 识别并屏蔽 ${preview.record.blockedCharCount.toLocaleString()} 字符`}
           </span>
         </div>
-        <label className="field-label" htmlFor="kb-content">
-          文档内容预览与修订
-        </label>
-        <textarea
-          id="kb-content"
-          className="kb-content-editor"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck={false}
-        />
         <div className="reviewed-slice">
-          <strong>本次审核的 L1 公开内容</strong>
+          <strong>{requiresFullText ? '待确认的全文' : '本次审核的 L1 公开内容'}</strong>
           <pre>{preview.record.l1PublicContent || '未识别到明确的 L1 区。请修订文档并重新解析。'}</pre>
         </div>
+        {requiresFullText && (
+          <label className="review-check">
+            <input
+              type="checkbox"
+              disabled={dirty || invalid || saving}
+              checked={fullTextConfirmed}
+              onChange={(event) => onConfirmFullText(event.target.checked)}
+            />
+            <span>我已核对上方全文预览，确认这些内容均可公开。</span>
+          </label>
+        )}
+        <details className="kb-source-editor">
+          <summary>查看或修订原文（可能含隔离内容）</summary>
+          <textarea
+            id="kb-content"
+            aria-label="文档原文"
+            className="kb-content-editor"
+            value={text}
+            disabled={saving}
+            onChange={(e) => setText(e.target.value)}
+            spellCheck={false}
+          />
+        </details>
         <div className="modal-actions">
-          <button className="outline-button" onClick={onCancel}>
+          <button className="outline-button" onClick={onCancel} disabled={saving}>
             取消
           </button>
           {dirty && (
@@ -2538,9 +2644,9 @@ function KbReviewDialog({
               重新解析分区
             </button>
           )}
-          <button className="primary-button" disabled={dirty || invalid} onClick={onSave}>
+          <button className="primary-button" disabled={saving || dirty || invalid || (requiresFullText && !fullTextConfirmed)} onClick={onSave}>
             <Check size={15} />
-            确认并保存
+            {saving ? '正在保存…' : '确认并保存'}
           </button>
         </div>
       </section>
@@ -2580,9 +2686,16 @@ function OutputCardView({
             </small>
           </div>
         </div>
-        <button className="small-icon" onClick={onCopy} title="复制成稿">
-          <Clipboard size={15} />
-        </button>
+        {card.cardType === 'VIDEO_CLEAN_VOICEOVER' ? (
+          <button className="outline-button voiceover-copy" onClick={onCopy}>
+            <Clipboard size={15} />
+            一键复制纯口播稿
+          </button>
+        ) : (
+          <button className="small-icon" onClick={onCopy} title="复制成稿" aria-label="复制成稿">
+            <Clipboard size={15} />
+          </button>
+        )}
       </div>
       <div className="output-card-body">
         {card.cardType === 'ARTICLE_TITLES' ? (
@@ -3059,7 +3172,7 @@ function SkillsView({
                 <strong>分析结果</strong>
                 <span>仅保存于当前会话</span>
               </div>
-              <pre>{output}</pre>
+              {chosen.id === 'CONTRACT_AUDIT' ? <RiskMarkdown text={output} /> : <pre>{output}</pre>}
             </div>
           )}
         </section>
@@ -3075,6 +3188,7 @@ function SettingsDialog({
   settings: savedSettings,
   modelSettings,
   onModelSaved,
+  onConnectionVerified,
   apiKeyDraft,
   setApiKeyDraft,
   license,
@@ -3088,6 +3202,7 @@ function SettingsDialog({
   settings: LocalSettings;
   modelSettings: ModelSettings | null;
   onModelSaved: (settings: ModelSettings) => void;
+  onConnectionVerified?: () => void;
   apiKeyDraft: string;
   setApiKeyDraft: (v: string) => void;
   license?: LicenseStatus | null;
@@ -3121,7 +3236,7 @@ function SettingsDialog({
     try {
       const result = await runtime.saveSettings({
         ...settings,
-        ...(apiKeyDraft ? { apiKey: apiKeyDraft } : {}),
+        ...(apiKeyDraft.trim() ? { apiKey: apiKeyDraft.trim() } : {}),
       });
       update({
         apiBaseUrl: result.apiBaseUrl,
@@ -3157,6 +3272,7 @@ function SettingsDialog({
     setStatus('');
     try {
       setStatus(await runtime.testConnection());
+      onConnectionVerified?.();
     } catch (e) {
       setStatus((e as Error).message || '连接失败');
     } finally {

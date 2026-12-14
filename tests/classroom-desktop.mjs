@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { issueLicense } from '../tools/license-admin/signing.mjs';
+import { clickText, evaluateCall, launch, setControl, waitUntil } from './windows-driver.mjs';
+
+const testKey = 'sk-classroom-local-fixture';
+let testRequests = 0;
+const modelBodies = [];
+const gateway = createServer((request, response) => {
+  testRequests++;
+  response.setHeader('Content-Type', 'application/json');
+  if (request.headers.authorization !== 'Bearer ' + testKey) {
+    response.writeHead(401);
+    return response.end('{}');
+  }
+  if (request.url === '/v1/models') return response.end('{"data":[{"id":"classroom"}]}');
+  if (request.url === '/v1/chat/completions') {
+    let body = '';
+    request.on('data', (part) => (body += part));
+    request.on('end', () => {
+      modelBodies.push(JSON.parse(body));
+      response.setHeader('Content-Type', 'text/event-stream');
+      response.end('data: {"choices":[{"delta":{"content":"课堂测试成稿。"}}]}\n\ndata: [DONE]\n\n');
+    });
+    return;
+  }
+  response.writeHead(404);
+  response.end('{}');
+});
+await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+const profile = mkdtempSync(join(tmpdir(), 'cw-classroom-'));
+const binary = resolve(process.argv[2] ?? '.test-output/win-classroom/CopywritingWorkbench.exe');
+const issuer = resolve(process.argv[3] ?? '.test-output/issuer12');
+let app;
+
+try {
+  app = await launch(binary, profile);
+  const inspect = (expression, label) => waitUntil(() => app.eval(expression), label);
+  const click = (label, area) => app.eval(clickText(label, area));
+  const set = (selector, value) => app.eval(setControl(selector, value));
+  const call = (name, ...args) => app.eval(evaluateCall('electronAPI', name, ...args));
+  const drop = async (name, content) =>
+    app.eval(`(() => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([${JSON.stringify(content)}], ${JSON.stringify(name)}));
+      document.querySelector('.kb-picker').dispatchEvent(
+        new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true })
+      );
+    })()`);
+
+  await inspect('!!document.querySelector("#activation-code")', '第 1 步显示');
+  assert.match(await app.eval('document.querySelector(".setup-steps [aria-current]").textContent'), /离线授权/);
+  const code = issueLicense(issuer, await call('getDeviceCode'), '1', '课堂模拟验收').code;
+  await set('#activation-code', code);
+  await app.eval('document.querySelector("#activation-code").form.requestSubmit()');
+  await inspect('!!document.querySelector("#gateway-pass-key")', '第 2 步显示');
+  assert.equal(await app.eval('document.querySelector(".advanced-nav-toggle").getAttribute("aria-expanded")'), 'false');
+  assert.match(await app.eval('document.querySelector(".setup-steps .setup-complete").textContent'), /离线授权/);
+  await app.eval('document.querySelector(".gateway-advanced").open=true');
+  await set('[name=gatewayBaseUrl]', 'http://127.0.0.1:' + gateway.address().port + '/v1');
+  await set('[name=gatewayModel]', 'classroom');
+  await set('#gateway-pass-key', '  sk-invalid-classroom-fixture  ');
+  await click('一键测通', '.gateway-dialog');
+  await app.reviewOnce();
+  await inspect('document.querySelector(".gateway-error")?.textContent.includes("API Key")', '401 中文诊断');
+  assert.equal(testRequests, 1);
+  await set('#gateway-pass-key', '  ' + testKey + '  ');
+  await click('一键测通', '.gateway-dialog');
+  await app.reviewOnce();
+  await inspect('document.querySelectorAll(".setup-steps .setup-complete").length === 2', '授权与连通均通过');
+  await inspect('!document.querySelector(".gateway-dialog") && !!document.querySelector(".kb-picker")', '向导自动进入工作台');
+
+  await drop('个人知识库-初稿.md', '# 个人知识库-初稿\n主体类型：企业官号\n\n## L1 对外创作可用区\n课堂模拟公开资料\n\n## L2 私有与敏感隔离区\nSIM_PRIVATE_SENTRY');
+  await inspect('!!document.querySelector(".kb-review-modal")', '自动切换并打开知识库预览');
+  assert.equal(await app.eval('document.querySelector(".mode-control .selected").textContent.trim()'), '企业官号');
+  const review = await app.eval('document.querySelector(".reviewed-slice").textContent');
+  assert.match(review, /课堂模拟公开资料/);
+  assert.doesNotMatch(review, /SIM_PRIVATE_SENTRY/);
+  assert.match(await app.eval('document.querySelector(".partition-summary").textContent'), /屏蔽 [1-9]/);
+  await click('确认并保存', '.kb-review-modal');
+  await inspect('document.querySelector(".kb-summary")?.textContent.includes("个人知识库-初稿")', '知识库已保存');
+
+  await drop('课堂素材.txt', '课堂模拟公开纯文本');
+  await inspect('!!document.querySelector(".kb-review-modal .review-check input")', '普通 TXT 全文确认');
+  assert.equal(await app.eval('document.querySelector(".kb-review-modal .primary-button").disabled'), true);
+  await app.eval('document.querySelector(".kb-review-modal .review-check input").click()');
+  await click('确认并保存', '.kb-review-modal');
+  await inspect('document.querySelector(".kb-summary")?.textContent.includes("课堂素材")', '普通 TXT 确认后保存');
+  assert.equal(testRequests, 2, '导入不应发起额外网络请求');
+  await app.screenshot(resolve('.test-output/classroom-desktop.png'));
+  console.log('课堂桌面向导、401 诊断、导航收纳、跨主体导入与普通文本确认通过。');
+
+  const kbId = await app.eval(`new Promise((resolve,reject)=>{
+    const req=indexedDB.open('copywriting-workbench-v1');
+    req.onerror=reject;
+    req.onsuccess=()=>{
+      const db=req.result;
+      const all=db.transaction('knowledgeBases').objectStore('knowledgeBases').getAll();
+      all.onerror=reject;
+      all.onsuccess=()=>{resolve(all.result.find(x=>x.isActive && x.entityType==='ENTERPRISE').id);db.close()};
+    };
+  })`);
+  const session = await call('createSession', {
+    entityMode: 'ENTERPRISE', platformMode: 'ALL_IN_ONE', purpose: 'public', kbId,
+  });
+  const generate = (body) => call('generate', {
+    requestId: crypto.randomUUID(), sessionId: session.id, input: '', attachments: [], reviewed: true, ...body,
+  });
+  const [firstReview] = await Promise.all([
+    app.reviewOnce('approve-with-quick-grant'),
+    generate({ input: '请生成三端文案。' }),
+  ]);
+  assert.match(JSON.stringify(firstReview.payload), /课堂模拟公开纯文本/);
+  await generate({ quickRefine: 'deai' });
+  await generate({ quickRefine: 'shorten30' });
+  assert.equal(modelBodies.length, 3);
+  assert.doesNotMatch(JSON.stringify(modelBodies), /SIM_PRIVATE_SENTRY/);
+  await assert.rejects(generate({ quickRefine: 'deai', input: '不得跳过审核的新素材' }));
+  await assert.rejects(generate({
+    quickRefine: 'deai', attachments: [{ name: '新附件.txt', text: '新增参考' }],
+  }));
+  assert.equal(modelBodies.length, 3);
+  await call('invalidateQuickRefine');
+  const cancelled = assert.rejects(generate({ quickRefine: 'conversational' }), /取消|审核/);
+  await app.reviewOnce('cancel');
+  await cancelled;
+  assert.equal(modelBodies.length, 3);
+  console.log('L1 首次审核、自愿免审的连续改稿、拒绝任意素材和附件、重置后重新审核通过。');
+} catch (error) {
+  console.error('模拟网关请求数', testRequests);
+  console.error(await app?.eval('document.querySelector(".gateway-dialog")?.innerText').catch(() => ''));
+  await app?.screenshot(resolve('.test-output/classroom-failure.png')).catch(() => {});
+  throw error;
+} finally {
+  app?.close();
+  await new Promise((resolve) => gateway.close(resolve));
+}

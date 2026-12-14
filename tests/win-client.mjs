@@ -139,7 +139,7 @@ try {
   const studio = async () => {
     await waitUntil(() => app.eval('Boolean(document.querySelector(".nav-rail"))'), '激活后进入工作区');
     if (!(await app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))')))
-      await app.eval(clickText('文案台', '.nav-rail'));
+      await app.eval(clickText('三端文案工作台', '.nav-rail'));
     await waitUntil(
       () => app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))'),
       '进入文案台',
@@ -387,10 +387,12 @@ try {
     () => app.eval('Boolean(document.querySelector(".article-titles button"))'),
     '公众号标题独立复制入口',
   );
+  const beforeRefine = requests.length;
   await app.eval(clickText('更口语', '.refine-chips'));
   await waitUntil(
-    () => requests.at(-1)?.data?.messages.at(-1).content.includes('口语化改写'),
-    '快捷精修自动发送',
+    () => requests.length > beforeRefine &&
+      requests.at(-1)?.data?.messages.at(-1).content.includes('【固定改稿操作】\n更口语'),
+    '快捷精修审核后发送固定操作',
   );
   await waitUntil(
     () => app.eval('!document.querySelector(".refine-chips button").disabled'),
@@ -398,7 +400,7 @@ try {
   );
   await app.eval(clickText('存入文稿资产库', '.refine-area'));
   await app.screenshot(resolve('.test-output/client.png'));
-  await app.eval(clickText('文稿库', 'nav'));
+  await app.eval(clickText('文稿资产库', 'nav'));
   await waitUntil(
     () => app.eval('document.querySelectorAll(".draft-list .draft-row").length >= 3'),
     '三端文稿资产归档',

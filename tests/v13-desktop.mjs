@@ -33,9 +33,12 @@ try {
   await set('#activation-code', code);
   await app.eval('document.querySelector("#activation-code").closest("form").requestSubmit()');
   await el(select);
+  assert.equal(await app.eval('document.querySelector(".advanced-nav-toggle").getAttribute("aria-expanded")'), 'false');
   const doc = { name: '公开资料.md', text: '合成项目甲专属文字TRAP_LOCAL_9009' };
   await call('previewKnowledge', doc, 'PERSONAL');
-  const kb = await call('saveKnowledge', doc, 'PERSONAL');
+  await assert.rejects(call('saveKnowledge', doc, 'PERSONAL'));
+  await call('previewKnowledge', doc, 'PERSONAL');
+  const kb = await call('saveKnowledge', { ...doc, confirmFullText: true }, 'PERSONAL');
   const session = await call('createSession', {
     entityMode: 'PERSONAL',
     platformMode: 'VIDEO',
@@ -45,7 +48,7 @@ try {
   await set('#quick-idea', '合成灵感甲');
   await app.eval('document.getElementById("quick-idea").form.requestSubmit()');
   await check('document.body.innerText.includes("灵感已保存到本机")');
-  await click('文案台', 'nav');
+  await click('三端文案工作台', 'nav');
   await click('暂不填 Key，先进入本地演示体验模式');
   await check('document.body.innerText.includes("合成灵感甲")');
   await set(select, 'create');
@@ -68,13 +71,14 @@ try {
       purpose: 'public',
     }),
   );
-  await click('文案台', 'nav');
+  await click('三端文案工作台', 'nav');
   await el('.composer');
   assert.equal(await app.eval('document.body.innerText.includes("合成灵感甲")'), false);
   await set(select, 'rename');
   await set('.project-form input', '工程复盘');
   await click('保存名称', '.project-form');
   await check("document.querySelector('.project-picker')?.title==='工程复盘'");
+  await app.eval('document.querySelector(".advanced-nav-toggle").click()');
   await click('项目资料', 'nav');
   await el('.project-page');
   await app.screenshot(resolve('.test-output/project13.png'));

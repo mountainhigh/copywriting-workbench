@@ -3,7 +3,14 @@ import type { Scope } from '../src/core/project';
 import type { DesktopAPI } from '../src/types/desktop';
 
 let scope: Scope | undefined;
-const invoke = (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, scope, ...args);
+const invoke = async (channel: string, ...args: unknown[]) => {
+  try {
+    return await ipcRenderer.invoke(channel, scope, ...args);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(message.replace(/^Error invoking remote method '[^']+': Error: /, ''));
+  }
+};
 const api: DesktopAPI = {
   bootstrap: async (stage) => (scope = await invoke('project:bootstrap', stage)),
   projects: (input) => invoke('project:edit', input),
@@ -33,6 +40,7 @@ const api: DesktopAPI = {
   createSession: (scope) => invoke('session:create', scope),
   removeSession: (id) => invoke('session:remove', id),
   generate: (request) => invoke('generation:start', request),
+  invalidateQuickRefine: () => invoke('generation:invalidate-quick-refine'),
   cancelGeneration: (requestId) => invoke('generation:cancel', requestId),
   onChunk: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, id: string, text: string) =>

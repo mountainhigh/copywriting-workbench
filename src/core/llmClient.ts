@@ -1,4 +1,5 @@
 import { AppSettings } from '../types/workbench';
+import { formatDiagnostic } from './diagnostics';
 
 export interface StreamCallbacks {
   onChunk: (partialText: string) => void;
@@ -13,24 +14,37 @@ export async function streamChatCompletion(
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (!settings.apiKey?.trim()) { callbacks.onError('请先在设置中保存 API Key'); return; }
+  if (!settings.apiKey?.trim()) { callbacks.onError(formatDiagnostic({ kind: 'apiKey' })); return; }
   const endpoint = `${settings.apiBaseUrl.replace(/\/+$/, '')}/chat/completions`;
   const request = () => fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey.trim()}`, Accept: 'text/event-stream' },
       body: JSON.stringify({ model: settings.modelName, messages, stream: true, temperature: 0.68 }),
-      signal,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'manual',
     });
   let response: Response;
+  const timeout = AbortSignal.timeout(90_000);
   try {
     response = await request();
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') return;
-    callbacks.onError('无法连接模型服务，请检查网络和服务地址'); return;
+    if (signal?.aborted) return;
+    callbacks.onError(formatDiagnostic({ error })); return;
   }
-  if (!response.ok) { callbacks.onError(`模型服务请求失败（HTTP ${response.status}）`); return; }
-  if (!response.body) { callbacks.onError('模型服务未返回流式响应'); return; }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    callbacks.onError(formatDiagnostic({ redirected: true, status: response.status, contentType })); return;
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    callbacks.onError(formatDiagnostic({ status: response.status, contentType })); return;
+  }
+  if (/html/i.test(contentType)) {
+    await response.body?.cancel().catch(() => undefined);
+    callbacks.onError(formatDiagnostic({ contentType })); return;
+  }
+  if (!response.body) { callbacks.onError('模型网关未返回流式响应。请检查网关服务状态。'); return; }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -61,7 +75,7 @@ export async function streamChatCompletion(
     if (!fullText.trim()) callbacks.onError('模型服务未生成内容，请检查模型配置');
     else callbacks.onDone(fullText);
   } catch (error) {
-    if ((error as Error)?.name === 'AbortError') return;
-    callbacks.onError('读取模型响应失败，请稍后重试');
+    if (signal?.aborted) return;
+    callbacks.onError(formatDiagnostic({ error }));
   } finally { reader.releaseLock(); }
 }

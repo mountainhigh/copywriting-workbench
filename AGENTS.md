@@ -3,8 +3,8 @@
 ## 网关与 Web 增量
 
 - 桌面端继续使用离线软件授权、受限主进程 IPC 和 safeStorage。网关 Key 独立于软件激活。
-- Web/PWA 可使用浏览器加密保存的网关 Key 发起模型请求，仍执行分区审核和会话隔离。Web 项仅由 Web 构建发布。演示模式使用本地示例结果。
-- 本机记录模型接口返回的请求用量，使用已确认的人民币费率生成累计估算。余额查询、充值和实际扣费由官网控制台处理。这一增量更新下方 V1.1 对 Web 仅预览和金额估算的旧限制。
+- Web/PWA 提供静态预览与本地操作。真实模型、热点搜索和设备授权均由桌面端负责。
+- 工作台只配置模型接口。禁用余额、充值、扣费、金额估算及相应字段。
 
 You are building **《个人/企业文案工作台》 (AI Copywriting Workbench V1.1)**, a cross-platform desktop application (Windows & macOS) with a non-production static Web preview.
 

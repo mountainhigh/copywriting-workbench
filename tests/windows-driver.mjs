@@ -64,13 +64,16 @@ function reviewDriver(port) {
                 expression: `(() => {
               const approve = document.getElementById('approve');
               const cancel = document.querySelector('a[href="https://cancel.invalid/"]');
-              if (!document.querySelector('pre')?.textContent || !approve || !cancel || !/^https:\\/\\/approve\\.invalid\\/[a-f0-9]{64}$/.test(approve.href)) return null;
+              if (!document.querySelector('pre')?.textContent || !approve || !cancel) return null;
+              if (!/^https:\\/\\/approve\\.invalid\\/[a-f0-9]{64}(?:\\/approved)?(?:\\?quick=1)?$/.test(approve?.href ?? '')) return null;
+              const grant = document.getElementById('quick-grant');
+              if (${action === 'approve-with-quick-grant' ? 'true' : 'false'}) { if (!grant) return null; grant.checked = true; }
               const data = {
                 title: document.querySelector('strong').textContent,
                 receiver: document.querySelector('header').firstChild.textContent.trim(),
                 payload: JSON.parse(document.querySelector('pre').textContent)
               };
-              setTimeout(() => ${action === 'approve' ? 'approve' : 'cancel'}.click(), 20);
+              setTimeout(() => ${action.startsWith('approve') ? 'approve' : 'cancel'}.click(), 20);
               return data;
             })()`,
               },
@@ -110,7 +113,7 @@ function reviewDriver(port) {
       return stop;
     },
     reviewOnce(action = 'approve') {
-      if (auto || !['cancel', 'approve'].includes(action))
+      if (auto || !['cancel', 'approve', 'approve-with-quick-grant'].includes(action))
         throw Error('请先关闭自动确认并指定审核操作');
       return waitUntil(() => respond(action), '外发审核弹窗');
     },

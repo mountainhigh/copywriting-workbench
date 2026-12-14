@@ -1,4 +1,4 @@
-import { currentScope } from './project';
+import { assertCurrent, currentScope } from './project';
 import type { KnowledgeBaseRecord } from '../types/workbench';
 import type {
   DesktopAPI,
@@ -10,7 +10,7 @@ import type {
   SettingsUpdate,
 } from '../types/desktop';
 import { db, loadLocalSettings } from '../db/database';
-import { parseKnowledgeBase } from './kbParser';
+import { assertKnowledgeImport, parseKnowledgeBase } from './kbParser';
 import { removeScopedHistory } from './webHistory';
 import { DEFAULT_API_BASE_URL, DEFAULT_MODEL_NAME } from './config';
 
@@ -31,6 +31,7 @@ export type WebRuntime = Omit<
   | 'backup'
   | 'writing'
   | 'exportDraft'
+  | 'invalidateQuickRefine'
 >;
 
 const SETTINGS_KEY = 'workbench_web_settings_v1';
@@ -107,7 +108,21 @@ function scopedSession(s: SessionScope): asserts s is SessionScope {
 }
 
 function reviewKey(doc: LocalDocument, entityMode: string): string {
-  return `${entityMode}\0${doc.name}\0${doc.text}`;
+  const { workspaceId, epoch } = currentScope();
+  return JSON.stringify([workspaceId, epoch, entityMode, doc.name, doc.text]);
+}
+
+function knowledgeDocument(document: LocalDocument, mode: KnowledgeBaseRecord['entityType'] | undefined, saving: boolean) {
+  if (
+    !document || typeof document.name !== 'string' || !/\.(md|txt|docx)$/i.test(document.name) ||
+    /[\0\r\n]/.test(document.name) || typeof document.text !== 'string' || document.text.includes('\0') ||
+    (document.confirmFullText !== undefined && typeof document.confirmFullText !== 'boolean') ||
+    new TextEncoder().encode(document.text).byteLength > MAX_DOC_BYTES ||
+    (mode !== undefined && !['ENTERPRISE', 'PERSONAL'].includes(mode))
+  ) throw Error('文档内容或主体类型无效');
+  const parsed = parseKnowledgeBase(document.name, document.text, mode ?? currentScope().entityMode);
+  assertKnowledgeImport(parsed, document, saving);
+  return parsed;
 }
 
 async function parseDoc(name: string, bytes: Uint8Array): Promise<LocalDocument> {
@@ -174,36 +189,34 @@ export const webRuntime: WebRuntime = {
     return parseDoc(input.name, input.bytes);
   },
   async previewKnowledge(document, mode) {
-    const parsed = parseKnowledgeBase(document.name, document.text, mode);
-    if (parsed.entityType === 'ENTERPRISE' && !parsed.l1PublicContent)
-      throw new Error('无法识别明确的 L1 区域，拒绝保存为可用知识库');
+    const parsed = knowledgeDocument(document, mode, false);
+    reviewPreviews.clear();
     reviewPreviews.set(reviewKey(document, parsed.entityType), Date.now() + 10 * 60 * 1000);
     return { ...parsed, id: 'preview', isActive: false, updatedAt: Date.now(), reviewed: false };
   },
   async saveKnowledge(document, mode) {
-    const parsed = parseKnowledgeBase(document.name, document.text, mode);
+    const owner = currentScope();
+    const parsed = knowledgeDocument(document, mode, true);
     const key = reviewKey(document, parsed.entityType);
     if ((reviewPreviews.get(key) ?? 0) < Date.now())
       throw new Error('请先预览并确认此版本的知识库内容');
     reviewPreviews.delete(key);
-    if (parsed.entityType === 'ENTERPRISE' && !parsed.l1PublicContent)
-      throw new Error('无法识别明确的 L1 区域，拒绝保存为可用知识库');
-    if (parsed.entityType !== currentScope().entityMode) throw Error('请切换到对应的主体后重新导入');
+    if (parsed.entityType !== owner.entityMode) throw Error('请切换到对应的主体后重新导入');
     const record = {
       ...parsed,
-      workspaceId: currentScope().workspaceId,
+      workspaceId: owner.workspaceId,
       id: crypto.randomUUID(),
       isActive: true,
       updatedAt: Date.now(),
       reviewed: true,
     } as KnowledgeBaseRecord;
-    await db.knowledgeBases
-      .where('workspaceId')
-      .equals(currentScope().workspaceId)
-      .modify((item) => {
-        item.isActive = false;
-      });
-    await db.knowledgeBases.put(record);
+    await db.transaction('rw', db.knowledgeBases, async () => {
+      assertCurrent(owner);
+      await db.knowledgeBases.where('workspaceId').equals(owner.workspaceId).modify({ isActive: false });
+      assertCurrent(owner);
+      await db.knowledgeBases.put(record);
+      assertCurrent(owner);
+    });
     return record;
   },
   async removeKnowledge(id) {

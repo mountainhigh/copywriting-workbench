@@ -1,0 +1,40 @@
+.skill-result .safe-markdown {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f8fafb;
+  color: #41576b;
+  font-size: 13px;
+  line-height: 1.8;
+  max-height: 340px;
+  overflow: auto;
+}
+
+.safe-markdown .risk-label {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: 0.94em;
+  font-weight: 650;
+  line-height: 1.6;
+  padding: 1px 7px;
+  border-radius: 5px;
+  border: 1px solid;
+}
+
+.safe-markdown .risk-label--high {
+  color: #991b1b;
+  background: #fee2e2;
+  border-color: #fecaca;
+}
+
+.safe-markdown .risk-label--medium {
+  color: #854d0e;
+  background: #fef3c7;
+  border-color: #fde68a;
+}
+
+.safe-markdown .risk-label--low {
+  color: #065f46;
+  background: #dcfce7;
+  border-color: #bbf7d0;
+}

@@ -130,8 +130,7 @@ try {
   const code = issueLicense(issuer, await call('getDeviceCode'), '1', '验收').code;
   await set('#activation-code', code);
   await app.eval('document.querySelector("#activation-code").closest("form").requestSubmit()');
-  await has('今天，创作什么');
-  await app.screenshot(resolve('.test-output/home12.png'));
+  await waitUntil(() => app.eval('!!document.querySelector(".nav-rail")'), '激活后进入工作区');
   const settings = {
     apiKey: 'sk-e2e-local-only',
     modelName: 'local',
@@ -143,7 +142,11 @@ try {
   await call('saveSettings', settings);
   await app.quit();
   await start();
+  await waitUntil(() => app.eval('!!document.querySelector(".advanced-nav-toggle")'), '工作区导航');
+  await app.eval('document.querySelector(".advanced-nav-toggle").click()');
+  await action('创作首页', 'nav');
   await has('今天，创作什么');
+  await app.screenshot(resolve('.test-output/home12.png'));
   await has('sk-****');
   const began = performance.now();
   await action('开始访谈');
@@ -166,6 +169,9 @@ try {
       await has('继续访谈');
       await app.quit();
       await start();
+      await waitUntil(() => app.eval('!!document.querySelector(".advanced-nav-toggle")'), '工作区导航');
+      await app.eval('document.querySelector(".advanced-nav-toggle").click()');
+      await action('个人访谈', 'nav');
       await action('继续访谈');
       await has('内容实现什么目标');
     }
@@ -251,7 +257,7 @@ try {
     async () => (await read('planEntries')).some((p) => p.status === 'PUBLISHED'),
     '手动发布标记',
   );
-  await action('文稿库', 'nav');
+  await action('文稿资产库', 'nav');
   for (const row of await read('draftAssets')) {
     await check('!!document.querySelector(".draft-row")');
     await app.eval('document.querySelector(".draft-row").click()');

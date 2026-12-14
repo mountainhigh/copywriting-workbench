@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 1150" width="920" height="1150" role="img" aria-labelledby="title desc">
+  <title id="title">文案工作台 · Mac 首次打开与激活</title>
+  <desc id="desc">核对来源和芯片，打开客户端。仅在确认文件可信且设备允许时处理无法验证开发者的提醒。最后向管理员申请本机激活码。</desc>
+  <style>
+    text{font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-size:22px;fill:#173253}
+    .title{font-size:38px;font-weight:700}
+    .head{font-size:27px;font-weight:600}
+    .minor{font-size:19px;fill:#475d76}
+    .white{fill:white;font-weight:600}
+    .num{font-size:24px;fill:white;font-weight:600;text-anchor:middle}
+    .card{fill:white;stroke:#d2dfe9}
+    .path{fill:#edf4fb}
+    .brand{fill:#1b365d}
+    .accent{fill:#126355;font-weight:600}
+    .warn{fill:#8c401e;font-size:19px;font-weight:600}
+    .center{text-anchor:middle}
+  </style>
+  <rect width="920" height="1150" rx="22" fill="#f4f7fb"/>
+  <text x="49" y="56" class="accent">文案工作台  /  macOS 学员版</text>
+  <text x="49" y="114" class="title">首次打开与激活</text>
+  <text x="869" y="110" text-anchor="end" class="minor">操作示意图 · 系统界面随版本变化</text>
+  <text x="49" y="157" class="minor">临时签名版，尚未经过 Apple 公证。请先向老师核对下载来源和文件校验值。</text>
+
+  <rect x="42" y="184" width="836" height="242" rx="19" class="card"/>
+  <circle cx="87" cy="230" r="23" class="brand"/>
+  <text x="87" y="239" class="num">1</text>
+  <text x="127" y="239" class="head">选对版本，打开应用</text>
+  <rect x="73" y="266" width="289" height="85" rx="12" class="path"/>
+  <text x="217" y="317" class="center">苹果菜单 → 关于本机</text>
+  <path d="M362 308H413V287H454M413 308V331H454" fill="none" stroke="#a1b7cd" stroke-width="3"/>
+  <text x="477" y="295">Apple 芯片</text>
+  <text x="477" y="338">Intel 处理器</text>
+  <text x="807" y="295" text-anchor="end" class="accent">arm64.zip</text>
+  <text x="807" y="338" text-anchor="end" class="accent">x64.zip</text>
+  <text x="73" y="393" class="minor">在 Mac 解压学员 ZIP，将 CopywritingWorkbench.app 拖入「应用程序」并双击。</text>
+
+  <rect x="42" y="446" width="836" height="356" rx="19" class="card"/>
+  <circle cx="87" cy="492" r="23" class="brand"/>
+  <text x="87" y="501" class="num">2</text>
+  <text x="127" y="501" class="head">查看系统提示</text>
+  <text x="838" y="498" text-anchor="end" class="accent">已看到激活页？直接去第 3 步</text>
+  <text x="73" y="548">仅提示无法验证开发者，或无法检查是否包含恶意软件时</text>
+  <text x="73" y="584" class="minor">先关闭提示。确认来源可信、文件未被篡改且设备允许后，再核对应用名称。</text>
+  <rect x="73" y="610" width="149" height="55" rx="10" class="path"/>
+  <text x="147" y="645" class="center">系统设置</text>
+  <text x="245" y="645" class="center">→</text>
+  <rect x="267" y="610" width="197" height="55" rx="10" class="path"/>
+  <text x="365" y="645" class="center">隐私与安全性</text>
+  <text x="486" y="645" class="center">→</text>
+  <rect x="508" y="610" width="166" height="55" rx="10" class="path"/>
+  <text x="591" y="645" class="center">仍要打开</text>
+  <text x="697" y="645" class="center">→</text>
+  <rect x="718" y="610" width="129" height="55" rx="10" class="brand"/>
+  <text x="782" y="645" class="center white">打开</text>
+  <rect x="73" y="686" width="774" height="91" rx="10" fill="#fff2e7"/>
+  <text x="94" y="721" class="warn">提示已损坏、将损坏电脑、检测到恶意软件，或校验不符时，请停止操作。</text>
+  <text x="94" y="754" class="warn">没有对应按钮或公司设备受限，请联系老师或 IT。请勿关闭系统保护。</text>
+
+  <rect x="42" y="822" width="836" height="232" rx="19" class="card"/>
+  <circle cx="87" cy="868" r="23" class="brand"/>
+  <text x="87" y="877" class="num">3</text>
+  <text x="127" y="877" class="head">领取本机激活码</text>
+  <rect x="73" y="908" width="284" height="59" rx="10" class="path"/>
+  <text x="215" y="946" class="center">复制设备码，私发管理员</text>
+  <text x="381" y="946" class="center">→</text>
+  <rect x="405" y="908" width="235" height="59" rx="10" class="path"/>
+  <text x="522" y="946" class="center">粘贴收到的激活码</text>
+  <text x="665" y="946" class="center">→</text>
+  <rect x="689" y="908" width="158" height="59" rx="10" class="brand"/>
+  <text x="768" y="946" class="center white">立即激活</text>
+  <text x="73" y="1015" class="minor">换电脑需重新签发。模型 Key 另行配置，勿在群聊中发送敏感信息。</text>
+  <text x="49" y="1111" class="minor">默认快捷键</text>
+  <text x="175" y="1111" class="accent">Option + Shift + W</text>
+  <text x="870" y="1111" text-anchor="end" class="minor">Apple 安全说明  support.apple.com/zh-cn/102445</text>
+</svg>

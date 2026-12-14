@@ -30,6 +30,8 @@ export interface KnowledgeBaseRecord {
   rawContent: string;
   l1PublicContent: string; // 对外可用安全区（企业模式仅发送此字段给LLM）
   l2InternalContent: string; // 企业内部业务区（仅企业高频Skill可用，严禁用于对外文案）
+  detectedMode?: EntityMode; // 仅文档明示或旧版企业特征命中时设置
+  requiresFullTextConfirmation?: boolean; // 未分区的 MD/TXT 必须单独确认全文可公开
   blockedCharCount: number; // 物理拦截的敏感/L2字符数
   reviewed: boolean; // 仅主进程保存的知识库可作为已审核 L1 来源
   dna: KnowledgeBaseDNA;

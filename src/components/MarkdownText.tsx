@@ -1,16 +1,18 @@
 import type { ReactNode } from 'react';
 
-function inline(text: string): ReactNode[] {
+type RenderText = (value: string) => ReactNode;
+
+function inline(text: string, render: RenderText): ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, index) => {
     if (part.startsWith('**') && part.endsWith('**'))
-      return <strong key={index}>{part.slice(2, -2)}</strong>;
-    if (part.startsWith('`') && part.endsWith('`'))
-      return <code key={index}>{part.slice(1, -1)}</code>;
-    return part;
+      return <strong key={index}>{render(part.slice(2, -2))}</strong>;
+    if (part.startsWith('`') && part.endsWith('`')) return <code key={index}>{part.slice(1, -1)}</code>;
+    return render(part);
   });
 }
 
-function markdownBlock(block: string, index: number) {
+function markdownBlock(block: string, index: number, render: RenderText) {
+  const content = (value: string) => inline(value, render);
   const lines = block.split('\n');
   if (
     lines.length > 2 &&
@@ -29,7 +31,7 @@ function markdownBlock(block: string, index: number) {
           <thead>
             <tr>
               {cells(lines[0]).map((value, column) => (
-                <th key={column}>{inline(value)}</th>
+                <th key={column}>{content(value)}</th>
               ))}
             </tr>
           </thead>
@@ -37,7 +39,7 @@ function markdownBlock(block: string, index: number) {
             {lines.slice(2).map((line, row) => (
               <tr key={row}>
                 {cells(line).map((value, column) => (
-                  <td key={column}>{inline(value)}</td>
+                  <td key={column}>{content(value)}</td>
                 ))}
               </tr>
             ))}
@@ -50,7 +52,7 @@ function markdownBlock(block: string, index: number) {
     return (
       <ul key={index}>
         {lines.map((line, row) => (
-          <li key={row}>{inline(line.replace(/^\s*[-*+]\s+/, ''))}</li>
+          <li key={row}>{content(line.replace(/^\s*[-*+]\s+/, ''))}</li>
         ))}
       </ul>
     );
@@ -59,7 +61,7 @@ function markdownBlock(block: string, index: number) {
     return (
       <ol key={index}>
         {lines.map((line, row) => (
-          <li key={row}>{inline(line.replace(/^\s*\d+\.\s+/, ''))}</li>
+          <li key={row}>{content(line.replace(/^\s*\d+\.\s+/, ''))}</li>
         ))}
       </ol>
     );
@@ -68,22 +70,28 @@ function markdownBlock(block: string, index: number) {
     <div className="markdown-block" key={index}>
       {lines.map((line, row) => {
         const heading = /^#{1,6}\s+(.+)$/.exec(line);
-        if (heading) return <h3 key={row}>{inline(heading[1])}</h3>;
+        if (heading) return <h3 key={row}>{content(heading[1])}</h3>;
         const quote = /^>\s*(.+)$/.exec(line);
-        if (quote) return <blockquote key={row}>{inline(quote[1])}</blockquote>;
-        return <div key={row}>{inline(line)}</div>;
+        if (quote) return <blockquote key={row}>{content(quote[1])}</blockquote>;
+        return <div key={row}>{content(line)}</div>;
       })}
     </div>
   );
 }
 
-export function MarkdownText({ text }: { text: string }) {
+export function MarkdownText({
+  text,
+  renderText = (value) => value,
+}: {
+  text: string;
+  renderText?: RenderText;
+}) {
   return (
     <div className="safe-markdown">
       {text
         .trim()
         .split(/\r?\n\s*\r?\n/)
-        .map(markdownBlock)}
+        .map((block, index) => markdownBlock(block, index, renderText))}
     </div>
   );
 }

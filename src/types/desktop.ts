@@ -17,7 +17,7 @@ export type SessionScope = {
   skill?: EnterpriseSkillId;
 };
 export type ScopedSession = ChatSession & Pick<SessionScope, 'purpose' | 'skill'>;
-export type LocalDocument = { name: string; text: string };
+export type LocalDocument = { name: string; text: string; confirmFullText?: boolean };
 
 export type ModelSettings = {
   apiBaseUrl: string;
@@ -32,6 +32,7 @@ export type ModelSettings = {
 export type SettingsUpdate = Omit<ModelSettings, 'hasKey' | 'keyHint' | 'dataPath'> & {
   apiKey?: string;
 };
+export type QuickRefineId = 'deai' | 'conversational' | 'shorten30';
 export type GenerateRequest = {
   requestId: string;
   sessionId: string;
@@ -42,6 +43,7 @@ export type GenerateRequest = {
   l2Recipient?: string;
   stance?: '甲方' | '乙方';
   refinement?: string;
+  quickRefine?: QuickRefineId;
 };
 export interface CreativeAPI {
   creativeTask(req: import('./creative').TaskRequest): Promise<unknown>;
@@ -80,6 +82,7 @@ export interface DesktopAPI extends CreativeAPI {
   createSession(scope: SessionScope): Promise<ScopedSession>;
   removeSession(id: string): Promise<void>;
   generate(request: GenerateRequest): Promise<string>;
+  invalidateQuickRefine(): Promise<void>;
   cancelGeneration(requestId: string): Promise<void>;
   onChunk(callback: (requestId: string, text: string) => void): () => void;
   onLicenseStatus(callback: (status: LicenseStatus) => void): () => void;
