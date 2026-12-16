@@ -16,7 +16,7 @@ export async function buildDesktop(kind, publicKeyPath, { renderer = true } = {}
   const target = resolve(root, output);
   let publicKey;
   if (!admin) {
-    if (!publicKeyPath) throw Error('请用 CW_LICENSE_PUBLIC_KEY 指定本次客户端构建使用的 Ed25519 公钥文件。');
+    publicKeyPath = publicKeyPath || resolve(root, 'assets/license/public.pem');
     const pem = readFileSync(publicKeyPath, 'utf8');
     if (!/^-----BEGIN PUBLIC KEY-----\s+[A-Za-z0-9+/=\s]+-----END PUBLIC KEY-----\s*$/.test(pem)) throw Error('客户端构建只接受独立的 PUBLIC KEY PEM。');
     const key = createPublicKey(pem);

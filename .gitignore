@@ -6,6 +6,7 @@ dist-admin-electron/
 release/
 .test-output/
 *.pem
+!assets/license/public.pem
 issued.jsonl
 *.log
 .env
