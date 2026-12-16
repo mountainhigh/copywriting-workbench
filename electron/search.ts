@@ -11,6 +11,7 @@ import type { EntityMode } from '../src/types/workbench';
 
 export const SEARCH_ENDPOINT = 'https://api.search.brave.com/res/v1/web/search';
 const HN_ENDPOINT = 'https://hn.algolia.com/api/v1/search';
+const TIKHUB_ENDPOINT = 'https://api.tikhub.io/api/v1/douyin/app/v3/fetch_hot_search_list';
 export const TEST_SEARCH: SearchInput = { provider: 'hn', query: 'AI', range: 'pw', refresh: true };
 const ranges = { pd: 86400, pw: 604800, pm: 2592000 };
 const cache = new Map<string, SearchResponse>();
@@ -18,15 +19,16 @@ const cache = new Map<string, SearchResponse>();
 export function searchUrl(input: SearchInput, now = Date.now()): string {
   if (
     !input ||
-    !['hn', 'brave'].includes(input.provider) ||
+    !['hn', 'brave', 'tikhub'].includes(input.provider) ||
     !['pd', 'pw', 'pm'].includes(input.range) ||
     typeof input.query !== 'string' ||
-    !input.query.trim() ||
+    (input.provider !== 'tikhub' && !input.query.trim()) ||
     input.query.length > 240 ||
     /[\u0000-\u001f\u007f]/.test(input.query)
   )
     throw Error('请检查搜索服务、关键词与时间范围');
   const query = input.query.trim();
+  if (input.provider === 'tikhub') return TIKHUB_ENDPOINT;
   if (input.provider === 'hn') {
     const after = Math.floor(now / 1000) - ranges[input.range];
     return (
@@ -106,6 +108,27 @@ export function parseSearch(
   searchedAt = Date.now(),
 ): SearchResponse {
   const hn = input.provider === 'hn';
+  if (input.provider === 'tikhub') {
+    const body = data as { code?: number; data?: { word_list?: unknown; hot_list?: unknown; data?: { word_list?: unknown; hot_list?: unknown } } };
+    if (body?.code !== undefined && body.code !== 200) throw Error('TikHub 服务返回错误，请检查密钥和服务权限');
+    const rows = body?.data?.data?.word_list ?? body?.data?.word_list ?? body?.data?.hot_list ?? body?.data?.data?.hot_list;
+    if (!Array.isArray(rows)) throw Error('TikHub 热榜返回格式无法识别');
+    const seen = new Set<string>();
+    const items: SourceItem[] = [];
+    for (const row of rows) {
+      const title = typeof row?.word === 'string' ? plainText(row.word) : '';
+      if (!title || !title.toLowerCase().includes(input.query.trim().toLowerCase()) || seen.has(title)) continue;
+      seen.add(title);
+      const url = 'https://www.douyin.com/search/' + encodeURIComponent(title);
+      items.push({ ...baseRow(mode), kind: 'SEARCH', provider: 'TikHub · 抖音热榜',
+        title, url, domain: 'www.douyin.com', canonicalUrlKey: canonicalUrl(url),
+        snippet: typeof row?.label === 'string' ? plainText(row.label) : '',
+        verification: 'UNKNOWN_DATE', fetchedAt: searchedAt, query: input.query.trim(), isSaved: false });
+      if (items.length >= 10) break;
+    }
+    return { items, searchedAt, provider: 'TikHub · 抖音热榜',
+      warnings: ['按当前热榜关键词筛选；热榜未提供发布时间，时间范围不适用于此来源。链接为抖音搜索页。'] };
+  }
   const provider = hn ? 'Hacker News' : 'Brave Web Search';
   const body = data as { hits?: unknown; web?: { results?: unknown }; type?: unknown };
   const hits = hn
@@ -177,7 +200,7 @@ export async function runSearch(
     throw Error('搜索条件已变化，请重新确认');
   }
   if (signal.aborted) throw Error('已取消搜索');
-  if (!hn && !key?.trim()) throw Error('请先在设置中配置 Brave 搜索密钥');
+  if (!hn && !key?.trim()) throw Error('请先在设置中配置搜索密钥');
   const cacheKey = JSON.stringify([
     workspace(mode),
     scope.epoch,
@@ -195,7 +218,9 @@ export async function runSearch(
     response = await fetch(url, {
       headers: hn
         ? { Accept: 'application/json' }
-        : { Accept: 'application/json', 'X-Subscription-Token': key.trim() },
+        : input.provider === 'tikhub'
+          ? { Accept: 'application/json', Authorization: 'Bearer ' + key.trim() }
+          : { Accept: 'application/json', 'X-Subscription-Token': key.trim() },
       signal: AbortSignal.any([signal, timeout]),
       redirect: 'error',
     });
@@ -209,7 +234,7 @@ export async function runSearch(
   }
   if (signal.aborted) throw Error('已取消搜索');
   if ([401, 403].includes(response.status) || (!hn && response.status === 422)) {
-    throw Error(hn ? '社区搜索服务拒绝访问，请稍后重试' : '请检查 Brave 搜索密钥及服务权限');
+    throw Error(hn ? '社区搜索服务拒绝访问，请稍后重试' : '请检查搜索密钥及服务权限');
   }
   if (response.status === 429) throw Error('搜索请求过于频繁，请稍后重试');
   if (!response.ok) throw Error('搜索服务暂不可用，请重试或手动添加素材');

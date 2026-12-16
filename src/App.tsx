@@ -1623,28 +1623,6 @@ function Workspace({
             <span>文稿资产库</span>
           </button>
           {!existingOnly && (
-            <button
-              className={view === 'skills' ? 'active' : ''}
-              onClick={() => {
-                if (entity !== 'ENTERPRISE') {
-                  void change('ENTERPRISE', undefined, 'skills').catch(() => setToast('切换企业失败'));
-                  return;
-                }
-                const corporateKb = knowledge.find(
-                  (kb) => kb.entityType === 'ENTERPRISE' && kb.isActive,
-                );
-                if (corporateKb) void selectKb(corporateKb);
-                else setActiveKb(null);
-                setView('skills');
-                setEntity('ENTERPRISE');
-                setPurpose('internal');
-              }}
-            >
-              <Sparkles size={19} />
-              <span>企业高效助手</span>
-            </button>
-          )}
-          {!existingOnly && (
             <>
               <button
                 className="advanced-nav-toggle"

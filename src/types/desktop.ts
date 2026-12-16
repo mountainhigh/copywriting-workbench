@@ -48,8 +48,9 @@ export type GenerateRequest = {
 export interface CreativeAPI {
   creativeTask(req: import('./creative').TaskRequest): Promise<unknown>;
   setWorkspace(mode: EntityMode, id?: string): Promise<import('../core/project').Scope | void>;
-  searchStatus(): Promise<{ hasKey: boolean; verified: boolean }>;
+  searchStatus(): Promise<{ hasKey: boolean; verified: boolean; hasTikHubKey: boolean; tikHubVerified: boolean }>;
   saveSearchKey(): Promise<void>;
+  saveTikHubKey(key?: string): Promise<void>;
   openSource(url: string): Promise<void>;
 }
 export interface DesktopAPI extends CreativeAPI {

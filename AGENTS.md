@@ -1,5 +1,7 @@
 # Project Context & Engineering Rules: 个人/企业文案工作台 (AI Copywriting Workbench)
 
+本项目用于 2026-12-20 广州 AI 沙龙的 25 人实操课。课堂改动优先验证从 WorkBuddy 初稿导入到三端生成、复制纯口播稿的 18 分钟流程。完整工作区见 [课堂安排](../README.md)。
+
 ## 网关与 Web 增量
 
 - 桌面端继续使用离线软件授权、受限主进程 IPC 和 safeStorage。网关 Key 独立于软件激活。

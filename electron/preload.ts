@@ -22,6 +22,7 @@ const api: DesktopAPI = {
   setWorkspace: async (mode, id) => (scope = await invoke('creative:scope', mode, id)),
   searchStatus: () => invoke('search:status'),
   saveSearchKey: () => invoke('search:save'),
+  saveTikHubKey: (key) => invoke('tikhub:save', key),
   openSource: (url) => invoke('source:open', url),
   getLicenseStatus: () => invoke('license:status'),
   getDeviceCode: () => invoke('license:device-code'),

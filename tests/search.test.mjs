@@ -16,6 +16,32 @@ const now = Date.parse('2026-12-12T16:00:00Z');
 const sample = { title: '测试标题', url: 'https://example.org/article?id=1' };
 const signal = new AbortController().signal;
 
+test('TikHub 热榜解析及本地筛选，不将搜索页冒充原文', () => {
+  const input = { ...TEST_SEARCH, provider: 'tikhub', query: '' };
+  assert.equal(new URL(searchUrl(input)).hostname, 'api.tikhub.io');
+  const fixture = { code: 200, data: { data: { word_list: [{ word: '测试热点甲' }, { word: '测试热点乙' }, { word: '测试热点甲' }] } } };
+  const all = parseSearch(fixture, input, 'PERSONAL', now);
+  assert.equal(all.items.length, 2);
+  assert.equal(all.items[0].verification, 'UNKNOWN_DATE');
+  assert.match(all.warnings[0], /搜索页/);
+  assert.equal(parseSearch(fixture, { ...input, query: '乙' }, 'PERSONAL', now).items.length, 1);
+  assert.throws(() => parseSearch({ code: 401 }, input, 'PERSONAL'), /密钥/);
+  assert.throws(() => parseSearch({ code: 200, data: {} }, input, 'PERSONAL'), /格式/);
+});
+
+test('TikHub 仅使用授权头传递密钥并拒绝向其他地址发送', async t => {
+  const input = { ...TEST_SEARCH, provider: 'tikhub', query: '' };
+  const key = 'fixture-tikhub-key';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 200, data: { word_list: [{ word: '示例' }] } }));
+  await assert.rejects(runSearch(input, 'PERSONAL', key, signal, 'https://example.org/'), /重新确认/);
+  const result = await runSearch(input, 'PERSONAL', key, signal);
+  assert.equal(result.items.length, 1);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(options.headers.Authorization, 'Bearer ' + key);
+  assert.ok(!url.includes(key));
+  assert.equal(options.redirect, 'error');
+});
+
 test('H02/H04/H05 只允许无凭据的 HTTP(S) 链接，去重保留业务参数，手动材料始终标注用户提供', () => {
   for (const value of ['data:text/html,<script>', 'file:///a', 'javascript:alert(1)', 'app://app', 'https://host:pass@example.org/', 'https://a@b.com', 'https:////', 'http://a\nb.com']) {
     assert.equal(safeUrl(value), null);

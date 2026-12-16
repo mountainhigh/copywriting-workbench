@@ -15,6 +15,34 @@
 .search-settings .settings-status {
   overflow-wrap: anywhere;
 }
+.search-settings .settings-status[role='alert'] {
+  color: #90471f;
+  background: #fff4e6;
+}
+.search-settings .outline-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.search-default {
+  padding: 12px;
+  border: 1px solid #dbe5ef;
+  border-radius: 8px;
+  background: #f7fafe;
+}
+.search-default .search-setting-line {
+  margin: 0;
+}
+.search-default .privacy-note {
+  margin: 8px 0 0;
+  color: #5b7186;
+}
+.search-state {
+  font-size: 11px;
+  color: #52687c;
+}
+.search-state.verified {
+  color: #277253;
+}
 .discovery-fields {
   margin: 0;
   padding: 0;
@@ -26,6 +54,9 @@
 }
 .discovery .discovery-fields > * {
   min-width: 0;
+}
+.discovery-fields.hot-list {
+  grid-template-columns: 1fr 1.6fr auto;
 }
 .discovery .row h2,
 .discovery-footer strong {
@@ -94,5 +125,11 @@
 @media (max-width: 1120px) {
   .discovery-fields {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .discovery-fields.hot-list,
+  .discovery-fields {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

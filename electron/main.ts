@@ -101,6 +101,7 @@ type State = {
   history: Record<string, Array<{ role: 'user' | 'assistant'; content: string }>>;
   historyEndpoint?: Record<string, string>;
   encryptedSearchKey?: string;
+  encryptedTikHubKey?: string;
 };
 let state: State = {
   projectRegistry: defaults(),
@@ -167,6 +168,8 @@ async function loadState() {
       historyEndpoint: sanitizeHistoryEndpoints(raw.historyEndpoint),
       encryptedSearchKey:
         typeof raw.encryptedSearchKey === 'string' ? raw.encryptedSearchKey : undefined,
+      encryptedTikHubKey:
+        typeof raw.encryptedTikHubKey === 'string' ? raw.encryptedTikHubKey : undefined,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
@@ -781,6 +784,7 @@ function registerIpc() {
   handle('creative:task', (_, req) => creative.task(req));
   handle('search:status', () => creative.status());
   handle('search:save', () => creative.save());
+  handle('tikhub:save', (_, key) => creative.saveTikHub(key));
   handle('source:open', (_, url) => creative.open(url));
   handle('license:status', () => licenseStatus());
   handle('license:device-code', () => deviceCode());

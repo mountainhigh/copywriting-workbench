@@ -14,7 +14,7 @@ type Host = {
   license(): Promise<void>;
   approvals(): Record<string, { grants?: ProjectGrants }>;
   settings(): Promise<Pick<AppSettings, 'apiBaseUrl' | 'modelName' | 'apiKey'>>;
-  state(): { encryptedSearchKey?: string; knowledge: Record<string, KnowledgeBaseRecord> };
+  state(): { encryptedSearchKey?: string; encryptedTikHubKey?: string; knowledge: Record<string, KnowledgeBaseRecord> };
   persist(): Promise<void>;
   active: Map<string, AbortController>;
 };
@@ -28,6 +28,7 @@ const labels = {
 };
 export function creativeService(host: Host) {
   let verified = false;
+  let tikHubVerified = false;
   let searchRevision = 0;
   let preview: { id: string; snapshot: string; expires: number } | undefined;
   let mode: EntityMode = 'PERSONAL';
@@ -40,7 +41,25 @@ export function creativeService(host: Host) {
       mode = next;
     },
     current: () => mode,
-    status: () => ({ hasKey: !!host.state().encryptedSearchKey, verified }),
+    status: () => ({ hasKey: !!host.state().encryptedSearchKey, verified,
+      hasTikHubKey: !!host.state().encryptedTikHubKey, tikHubVerified }),
+    async saveTikHub(value?: unknown) {
+      const scope = currentScope();
+      await host.license();
+      const key = (typeof value === 'string' ? value : await clipboard.readText()).trim();
+      if (!key || key.length > 4096 || /\s/.test(key)) throw Error('请输入有效的 TikHub 密钥');
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error('系统加密暂不可用');
+      const encrypted = (await safeStorage.encryptStringAsync(key)).toString('base64');
+      assertCurrent(scope);
+      const state = host.state(), previous = state.encryptedTikHubKey;
+      state.encryptedTikHubKey = encrypted;
+      searchRevision++;
+      tikHubVerified = false;
+      try { await host.persist(); } catch {
+        state.encryptedTikHubKey = previous;
+        throw Error('密钥未保存');
+      }
+    },
     async save() {
       const scope = currentScope();
       await host.license();
@@ -137,26 +156,28 @@ export function creativeService(host: Host) {
       try {
         if (task === 'search' || task === 'searchTest') {
           const test = task === 'searchTest';
-          const data = (test ? { ...TEST_SEARCH, provider: input.provider } : input) as SearchInput;
+          const data = (test ? { ...TEST_SEARCH, provider: input.provider, query: input.provider === 'tikhub' ? '' : TEST_SEARCH.query } : input) as SearchInput;
           const url = searchUrl(data);
           await publicGuard(get, state.knowledge, data.query);
           const version = searchRevision;
-          const cipher = state.encryptedSearchKey;
+          const cipher = data.provider === 'tikhub' ? state.encryptedTikHubKey : state.encryptedSearchKey;
           await check();
           if (data.provider === 'brave' && (!cipher || (!test && !verified)))
             throw Error('请先在设置配置并测试 Brave 搜索密钥');
+          if (data.provider === 'tikhub' && (!cipher || (!test && !tikHubVerified)))
+            throw Error('请先在设置配置并测试 TikHub 密钥');
           await review(
             host.window(),
             test ? '搜索连接测试' : '检索公开资料',
             new URL(url).hostname,
-            { query: data.query, range: data.range, url },
+            data.provider === 'tikhub' ? { url, localFilter: data.query } : { query: data.query, range: data.range, url },
             signal,
           );
           await check();
           await publicGuard(get, state.knowledge, data.query);
-          if (cipher !== state.encryptedSearchKey) throw Error('搜索配置已变化，请重试');
+          if (cipher !== (data.provider === 'tikhub' ? state.encryptedTikHubKey : state.encryptedSearchKey)) throw Error('搜索配置已变化，请重试');
           let key = '';
-          if (data.provider === 'brave') {
+          if (data.provider === 'brave' || data.provider === 'tikhub') {
             try {
               key = (await safeStorage.decryptStringAsync(Buffer.from(cipher!, 'base64'))).result;
             } catch {
@@ -170,6 +191,8 @@ export function creativeService(host: Host) {
           await check();
           if (test && data.provider === 'brave' && cipher === state.encryptedSearchKey)
             verified = result.items.length > 0;
+          if (test && data.provider === 'tikhub' && cipher === state.encryptedTikHubKey)
+            tikHubVerified = true;
           return result;
         }
         if (!Object.hasOwn(tasks, modelTask)) throw Error('任务类型无效');

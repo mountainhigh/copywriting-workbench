@@ -16,8 +16,12 @@ import type { CreativeContext } from '../types/creative';
 import './Discovery.css';
 
 type Props = { ctx: CreativeContext };
-const unavailable = { hasKey: false, verified: false };
-const providers = { hn: 'Hacker News · 科技社区', brave: 'Brave Web Search' };
+const unavailable = { hasKey: false, verified: false, hasTikHubKey: false, tikHubVerified: false };
+const providers = {
+  tikhub: 'TikHub · 抖音热榜',
+  hn: 'Hacker News · 科技社区',
+  brave: 'Brave Web Search',
+};
 const ranges = { pd: '最近 24 小时', pw: '最近 7 天', pm: '最近 30 天' };
 const message = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请重试');
 const formatTime = (date: string | number) => new Date(date).toLocaleString('zh-CN', { hour12: false });
@@ -40,33 +44,53 @@ function useSearchStatus() {
 
 export function SearchSettings({ ctx }: Props) {
   const state = useSearchStatus();
+  const [tikHubKey, setTikHubKey] = useState('');
   const [info, setInfo] = useState('');
+  const [tikHubFeedback, setTikHubFeedback] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(false);
-  async function configure(provider?: SearchProvider) {
-    if (!window.electronAPI || !ctx.enabled || ctx.busy || pending) return;
+  const disabled = pending || ctx.busy || !ctx.enabled || !window.electronAPI;
+  async function configure(action: SearchProvider | 'saveTikHub' | 'saveBrave') {
+    const api = window.electronAPI;
+    if (!api || disabled) return;
+    setTikHubFeedback(action === 'tikhub' || action === 'saveTikHub');
     setInfo('');
+    setFailed(false);
     setPending(true);
     try {
-      if (provider) {
-        const result: SearchResponse = await ctx.run('searchTest', { provider });
-        const first = result.items[0];
-        setInfo(
-          first
-            ? result.provider + ' 连接成功 · ' + first.title + '（' + first.domain + '）'
-            : '未返回有效来源，请稍后重试。',
-        );
-      } else {
-        await window.electronAPI.saveSearchKey();
+      if (action === 'saveTikHub') {
+        await api.saveTikHubKey(tikHubKey.trim());
+        setTikHubKey('');
+        setInfo('TikHub 密钥已加密保存，请测试连接。');
+      } else if (action === 'saveBrave') {
+        await api.saveSearchKey();
         setInfo('搜索密钥已加密保存，请测试 Brave 连接。');
+      } else {
+        const result: SearchResponse = await ctx.run('searchTest', { provider: action });
+        const first = result.items[0];
+        if (first) {
+          setInfo(
+            result.provider + ' 连接成功 · ' + first.title + (first.domain ? '（' + first.domain + '）' : ''),
+          );
+        } else if (action === 'tikhub') {
+          setInfo('TikHub 连接成功，当前热榜为空。');
+        } else {
+          throw Error('未返回有效来源，请稍后重试。');
+        }
       }
     } catch (error) {
+      setFailed(true);
       setInfo(message(error));
     } finally {
       setPending(false);
       window.dispatchEvent(new Event('search-settings-changed'));
     }
   }
-  const disabled = pending || ctx.busy || !ctx.enabled;
+  const feedback = (pending || info) && (
+    <p className="settings-status" role={failed ? 'alert' : 'status'}>
+      {pending ? '处理中…' : info}
+    </p>
+  );
   return (
     <section className="settings-section search-settings">
       <div className="settings-section-title">
@@ -75,8 +99,48 @@ export function SearchSettings({ ctx }: Props) {
         </span>
         <div>
           <strong>搜索服务</strong>
-          <small>独立于模型配置，连接测试使用关键词 AI</small>
+          <small>独立于模型配置。默认使用 TikHub 获取抖音热榜。</small>
         </div>
+      </div>
+      <div className="search-default">
+        <div className="search-setting-line">
+          <strong>{providers.tikhub}</strong>
+          <span className={state.tikHubVerified ? 'search-state verified' : 'search-state'}>
+            {state.tikHubVerified ? '已验证' : state.hasTikHubKey ? '待测试连接' : '未配置密钥'}
+          </span>
+        </div>
+        <label className="field-label" htmlFor="tikhub-key">TikHub API Key</label>
+        <input
+          id="tikhub-key"
+          type="password"
+          autoComplete="new-password"
+          spellCheck={false}
+          disabled={disabled}
+          placeholder={state.hasTikHubKey ? '已加密保存，输入新密钥可替换' : '输入 TikHub API Key'}
+          value={tikHubKey}
+          onChange={(e) => {
+            setTikHubKey(e.target.value);
+            setInfo('');
+          }}
+        />
+        <div className="settings-actions">
+          <button
+            className="outline-button"
+            disabled={disabled || !tikHubKey.trim()}
+            onClick={() => void configure('saveTikHub')}
+          >
+            加密保存
+          </button>
+          <button
+            className="outline-button"
+            disabled={disabled || !state.hasTikHubKey || !!tikHubKey.trim()}
+            onClick={() => void configure('tikhub')}
+          >
+            测试 TikHub 连接
+          </button>
+        </div>
+        <p className="privacy-note">保存后请测试连接。测试会请求当前热榜，筛选词仅在本机使用。</p>
+        {tikHubFeedback && feedback}
       </div>
       <div className="search-setting-line">
         <div>
@@ -106,16 +170,12 @@ export function SearchSettings({ ctx }: Props) {
       </p>
       <button
         className="outline-button"
-        disabled={disabled || !window.electronAPI}
-        onClick={() => void configure()}
+        disabled={disabled}
+        onClick={() => void configure('saveBrave')}
       >
         从剪贴板{state.hasKey ? '替换' : '保存'}搜索密钥
       </button>
-      {(pending || info) && (
-        <p className="settings-status" role="status">
-          {pending ? '处理中…' : info}
-        </p>
-      )}
+      {!tikHubFeedback && feedback}
     </section>
   );
 }
@@ -171,7 +231,7 @@ function DiscoveryBody({ ctx }: Props) {
       mounted.current = false;
     };
   }, []);
-  const [provider, setProvider] = useState<SearchProvider>('hn');
+  const [provider, setProvider] = useState<SearchProvider>('tikhub');
   const [range, setRange] = useState<SearchRange>('pw');
   const [keyword, setKeyword] = useState('');
   const [industry, setIndustry] = useState('');
@@ -195,9 +255,11 @@ function DiscoveryBody({ ctx }: Props) {
   const saved = sources.filter((x) => x.isSaved);
   const selected = ctx.selected.filter((id) => sources.some((s) => s.id === id));
   const picked = [...selected, ...picks];
-  const unavailableBrave = provider === 'brave' && !state.verified;
+  const hotList = provider === 'tikhub';
+  const needsSetup = (provider === 'brave' && !state.verified) || (hotList && !state.tikHubVerified);
   const blocked = pending || ctx.busy || !ctx.enabled;
-  const query = [keyword.trim(), industry.trim()].filter(Boolean).join(' ');
+  const query = hotList ? keyword.trim() : [keyword.trim(), industry.trim()].filter(Boolean).join(' ');
+  const canSearch = !needsSetup && (hotList || !!keyword.trim());
 
   const resetResults = () => {
     setResult(undefined);
@@ -219,12 +281,12 @@ function DiscoveryBody({ ctx }: Props) {
 
   const search = (refresh: boolean) =>
     operate(async () => {
-      if (!keyword.trim() || unavailableBrave) return;
+      if (!canSearch) return;
       resetResults();
       try {
         const response: SearchResponse = await ctx.run('search', {
           query,
-          range,
+          range: hotList ? 'pd' : range,
           provider,
           refresh,
         });
@@ -262,6 +324,7 @@ function DiscoveryBody({ ctx }: Props) {
     });
 
   function card(item: SourceItem, inList: boolean) {
+    const isTrend = item.provider === providers.tikhub;
     const existing = inList
       ? item
       : sources.find(
@@ -318,7 +381,7 @@ function DiscoveryBody({ ctx }: Props) {
             {item.submittedAt && ' · 社区提交 ' + formatTime(item.submittedAt)}
             {item.fetchedAt && ' · 检索 ' + formatTime(item.fetchedAt)}
           </small>
-          {item.snippet ? <p>{item.snippet}</p> : <small>无摘要，请查看原文</small>}
+          {item.snippet ? <p>{item.snippet}</p> : !isTrend && <small>无摘要，请查看原文</small>}
           <small>
             {item.verification === 'VERIFIED_DATE' && item.publishedAt
               ? '发布日期 ' + formatTime(item.publishedAt)
@@ -336,7 +399,7 @@ function DiscoveryBody({ ctx }: Props) {
                 window.electronAPI?.openSource(item.url!).catch((e) => ctx.toast(message(e)))
               }
             >
-              <ExternalLink size={13} /> 原文
+              <ExternalLink size={13} /> {isTrend ? '抖音搜索' : '原文'}
             </button>
           )}
           <button type="button" className="secondary" onClick={star} disabled={disabled}>
@@ -352,7 +415,7 @@ function DiscoveryBody({ ctx }: Props) {
     <div className="discovery stack">
       <section className="panel stack">
         <div className="row">
-          <h2>搜索行业动态</h2>
+          <h2>{hotList ? '抖音热榜' : '搜索行业动态'}</h2>
           <button className="secondary" onClick={() => ctx.go('settings')}>
             搜索服务设置
           </button>
@@ -363,55 +426,62 @@ function DiscoveryBody({ ctx }: Props) {
             void search(false);
           }}
         >
-          <fieldset className="discovery-fields" disabled={blocked}>
+          <fieldset className={hotList ? 'discovery-fields hot-list' : 'discovery-fields'} disabled={blocked}>
             <select
               aria-label="搜索服务"
               value={provider}
               onChange={(e) => {
                 setProvider(e.target.value as SearchProvider);
+                setKeyword('');
+                setIndustry('');
                 resetResults();
               }}
             >
+              <option value="tikhub">{providers.tikhub}</option>
               <option value="hn">{providers.hn}</option>
               <option value="brave">{providers.brave}</option>
             </select>
             <input
-              required
+              required={!hotList}
               maxLength={160}
               aria-label="关键词"
-              placeholder="输入关键词"
+              placeholder={hotList ? '在本机筛选热榜（可留空）' : '输入关键词'}
               value={keyword}
               onChange={(e) => {
                 setKeyword(e.target.value);
                 resetResults();
               }}
             />
-            <input
-              maxLength={78}
-              aria-label="行业词"
-              placeholder="行业词（可选）"
-              value={industry}
-              onChange={(e) => {
-                setIndustry(e.target.value);
-                resetResults();
-              }}
-            />
-            <select
-              aria-label="时间范围"
-              value={range}
-              onChange={(e) => {
-                setRange(e.target.value as SearchRange);
-                resetResults();
-              }}
-            >
-              {Object.entries(ranges).map(([key, name]) => (
-                <option key={key} value={key}>
-                  {name}
-                </option>
-              ))}
-            </select>
-            <button className="primary" type="submit" disabled={unavailableBrave || !keyword.trim()}>
-              <Search size={15} /> 搜索
+            {!hotList && (
+              <>
+                <input
+                  maxLength={78}
+                  aria-label="行业词"
+                  placeholder="行业词（可选）"
+                  value={industry}
+                  onChange={(e) => {
+                    setIndustry(e.target.value);
+                    resetResults();
+                  }}
+                />
+                <select
+                  aria-label="时间范围"
+                  value={range}
+                  onChange={(e) => {
+                    setRange(e.target.value as SearchRange);
+                    resetResults();
+                  }}
+                >
+                  {Object.entries(ranges).map(([key, name]) => (
+                    <option key={key} value={key}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+            <button className="primary" type="submit" disabled={!canSearch}>
+              <Search size={15} /> {hotList ? (query ? '筛选热榜' : '获取热榜') : '搜索'}
             </button>
           </fieldset>
         </form>
@@ -440,14 +510,18 @@ function DiscoveryBody({ ctx }: Props) {
           )}
         </div>
         <span className="muted">
-          {provider === 'hn'
+          {hotList
+            ? '从 TikHub 获取当前抖音热榜。关键词只在本机匹配，留空可查看榜单。'
+            : provider === 'hn'
             ? 'Algolia 检索英文科技社区，中文覆盖有限，时间按社区提交计算。'
             : '按网页发布时间或更新时间筛选，需打开原文核实。'}
-          仅发送确认的搜索词，不附带知识库。
+          {!hotList && '仅发送确认的搜索词，不附带知识库。'}
         </span>
-        {unavailableBrave && (
+        {needsSetup && (
           <div className="discovery-note">
-            {state.hasKey ? '请先在设置中测试 Brave 连接。' : '尚未配置 Brave 搜索密钥，请前往设置。'}
+            {hotList
+              ? state.hasTikHubKey ? '请先在设置中测试 TikHub 连接。' : '请在设置中配置 TikHub 密钥。'
+              : state.hasKey ? '请先在设置中测试 Brave 连接。' : '尚未配置 Brave 搜索密钥，请前往设置。'}
             也可直接添加手动素材。
           </div>
         )}
@@ -460,11 +534,15 @@ function DiscoveryBody({ ctx }: Props) {
           <div aria-live="polite">
             <div className="row">
               <strong>
-                {result.provider} · {ranges[range]} · {result.items.length} 条来源
+                {result.provider} · {hotList ? '当前热榜' : ranges[range]} · {result.items.length} 条来源
               </strong>
               <small className="muted">检索于 {formatTime(result.searchedAt)}</small>
             </div>
-            {!result.items.length && <p>没有找到可用来源，请更换关键词或手动添加素材。</p>}
+            {!result.items.length && (
+              <p>{hotList && query
+                ? '当前热榜没有匹配项，可清空关键词查看榜单。'
+                : '没有找到可用来源，请稍后刷新或手动添加素材。'}</p>
+            )}
             {result.warnings.map((warning) => (
               <p key={warning} className="muted">
                 {warning}
@@ -486,7 +564,7 @@ function DiscoveryBody({ ctx }: Props) {
             {result.items
               .filter((item) => item.verification === 'VERIFIED_DATE')
               .map((item) => card(item, false))}
-            {result.items.some((item) => item.verification === 'UNKNOWN_DATE') && (
+            {!hotList && result.items.some((item) => item.verification === 'UNKNOWN_DATE') && (
               <h3>相关结果 · 原文日期未核实</h3>
             )}
             {result.items

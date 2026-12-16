@@ -1,6 +1,6 @@
 import type { BaseRow } from '../types/creative';
 
-export type SearchProvider = 'hn' | 'brave';
+export type SearchProvider = 'tikhub' | 'hn' | 'brave';
 export type SearchRange = 'pd' | 'pw' | 'pm';
 export type SearchInput = {
   provider: SearchProvider;
