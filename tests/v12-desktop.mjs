@@ -1,3 +1,4 @@
+import { switchToFullLayout } from './windows-driver.mjs';
 // Isolated Electron acceptance. Only the model is local; HN requests use the real search adapter.
 import { launch, waitUntil, clickText, setControl, evaluateCall } from './windows-driver.mjs';
 import { resolve, join } from 'node:path';
@@ -142,6 +143,7 @@ try {
   await call('saveSettings', settings);
   await app.quit();
   await start();
+  await switchToFullLayout(app);
   await waitUntil(() => app.eval('!!document.querySelector(".advanced-nav-toggle")'), '工作区导航');
   await app.eval('document.querySelector(".advanced-nav-toggle").click()');
   await action('创作首页', 'nav');
@@ -238,7 +240,7 @@ try {
   await has('7 天创作计划');
   await action('开始创作', '.cw-entry');
   await check('document.querySelector("textarea[aria-label=创作素材]")?.value.includes("引用内容995")');
-  await app.eval('document.querySelector(".composer .review-check input").click()');
+  assert.equal(await app.eval('!!document.querySelector(".composer .review-check")'), false);
   await action('生成文案');
   await check('!!document.querySelector(".output-card")');
   assert.match(JSON.stringify(requests.at(-1)), /先写具体问题/);

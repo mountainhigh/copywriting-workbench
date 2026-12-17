@@ -386,7 +386,7 @@ function assertSender(event: Electron.IpcMainInvokeEvent) {
   if (!win || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
     throw new Error('请求来源无效');
   const url = event.senderFrame.url;
-  if (app.isPackaged) {
+  if (app.isPackaged || !process.env.VITE_DEV_SERVER_URL) {
     try {
       if (path.resolve(fileURLToPath(url)) !== path.resolve(__dirname, '../dist/index.html'))
         throw new Error('invalid');
@@ -396,7 +396,6 @@ function assertSender(event: Electron.IpcMainInvokeEvent) {
   } else {
     try {
       if (
-        !process.env.VITE_DEV_SERVER_URL ||
         new URL(url).origin !== new URL(process.env.VITE_DEV_SERVER_URL).origin
       )
         throw new Error('invalid');
@@ -1663,6 +1662,7 @@ else {
       return;
     }
     if (isMac) installMacMenu();
+    else Menu.setApplicationMenu(null);
     registerIpc();
     createWindow();
     createTray();

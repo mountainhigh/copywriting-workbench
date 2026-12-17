@@ -19,7 +19,8 @@ export function Topics({ ctx, ideas }: { ctx: CreativeContext; ideas: Inspiratio
   const [strategyIds, setIds] = useState<string[]>([]);
   const [useSources, setSources] = useState(!!ctx.selected.length);
   const sources = ctx.rows.sourceItems.filter((s) => s.isSaved || ctx.selected.includes(s.id));
-  const visible = ctx.rows.topicItems.filter((t) => belongs(t, ctx.mode) && t.status !== 'ARCHIVED');
+  const visible = ctx.rows.topicItems.filter((t) => belongs(t, ctx.mode) && t.status !== 'ARCHIVED' &&
+    (!ctx.classroom || (t.kind !== 'IMPORTED' && !t.materialId)));
   const list = visible.filter((t) => t.kind !== 'IMPORTED' && t.kind !== 'MANUAL');
   const [generating, setGenerating] = useState(false);
   const generate = async () => {
@@ -318,7 +319,7 @@ function TopicCard({ t, ctx, links }: { t: Topic; ctx: CreativeContext; links?: 
           })}
           <div className="row">
             <button className="primary" disabled={readOnly} onClick={() => beginWriting(ctx, t)}>
-              开始创作
+              {ctx.classroom ? '用这个选题写文案' : '开始创作'}
             </button>
             {ctx.onProjectWrite && ctx.mode === 'PERSONAL' && t.kind !== 'IMPORTED' && (
               <button
@@ -329,7 +330,7 @@ function TopicCard({ t, ctx, links }: { t: Topic; ctx: CreativeContext; links?: 
                 按项目创作
               </button>
             )}
-            <AddToPlan ctx={ctx} topic={t} />
+            {!ctx.classroom && <AddToPlan ctx={ctx} topic={t} />}
             {t.kind !== 'MANUAL' && (
               <button
                 className="secondary"
@@ -535,7 +536,7 @@ function TopicLibrary({ ctx, rows }: { ctx: CreativeContext; rows: Topic[] }) {
       </section>
       <div className="row cw-between">
         <h2>选题库 · {result.length}</h2>
-        {ctx.mode === 'PERSONAL' && ctx.enabled && (
+        {ctx.onProjectWrite && (
           <button className="secondary" onClick={() => ctx.go('project')}>
             从项目资料导入
           </button>

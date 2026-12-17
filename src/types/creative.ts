@@ -109,6 +109,7 @@ export type Page =
   | 'interview'
   | 'strategies';
 export interface CreativeContext {
+  classroom: boolean;
   onProjectWrite?: (topicId: string, planEntryId?: string) => void;
   mode: EntityMode;
   kb: KnowledgeBaseRecord | null;

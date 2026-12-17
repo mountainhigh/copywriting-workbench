@@ -180,6 +180,10 @@ const dnaLabels: Array<[keyof KnowledgeBaseRecord['dna'], string]> = [
   ['forbiddenRules', '禁用规则'],
 ];
 
+const classroomTools = destinations.filter(([page]) =>
+  page === 'discovery' || page === 'topics' || page === 'analysis',
+);
+
 export default function App() {
   const [scope, setScope] = useState(currentScope);
   const switching = useRef(false);
@@ -272,9 +276,11 @@ function Workspace({
       return false;
     }
   });
+  const [classroom, setClassroom] = useState(() => localStorage.getItem('cw-layout') !== 'full');
   const [view, setView] = useState<Page>(() => {
     if (expired) return 'library';
     if (initialPage) return initialPage;
+    if (classroom) return 'studio';
     const saved = localStorage.getItem('cw-page');
     return saved === 'library' ? 'library' : 'studio';
   });
@@ -305,6 +311,7 @@ function Workspace({
   const [draftEntityFilter, setDraftEntityFilter] = useState('ALL');
   const [draftStatusFilter, setDraftStatusFilter] = useState('ALL');
   const [selectedDraft, setSelectedDraft] = useState<DraftAsset | null>(null);
+  const [captureOpen, setCaptureOpen] = useState(false);
   const [inspiration, setInspiration] = useState('');
   const [kbPreview, setKbPreview] = useState<{
     document: LocalDocument;
@@ -419,9 +426,10 @@ function Workspace({
         setLicense({ ok: false, reason: e.message || '无法读取本机授权状态' });
       });
     const offLicense = desktop.onLicenseStatus(setLicense);
-    const offInspiration = desktop.onNewInspiration(() =>
-      document.getElementById('quick-idea')?.focus(),
-    );
+    const offInspiration = desktop.onNewInspiration(() => {
+      setCaptureOpen(true);
+      requestAnimationFrame(() => document.getElementById('quick-idea')?.focus());
+    });
     return () => {
       active = false;
       offLicense();
@@ -552,12 +560,25 @@ function Workspace({
     }
     setView(page);
   };
+  function switchLayout() {
+    const returnToStudio = !classroom && view !== 'studio' && view !== 'library' &&
+      !classroomTools.some(([page]) => page === view);
+    if (returnToStudio && !canLeave()) return;
+    if (returnToStudio) {
+      setPurpose('public');
+      setSkill(undefined);
+      setView('studio');
+    }
+    localStorage.setItem('cw-layout', classroom ? 'full' : 'classroom');
+    setClassroom(!classroom);
+  }
   const reloadProject = useCallback(() => {
     void Promise.all([refreshLocal(), refresh()]).catch(() => setToast('请重新载入项目'));
   }, [refreshLocal, refresh]);
   const ctx: CreativeContext = {
+    classroom,
     onProjectWrite:
-      entity === 'PERSONAL' && enabled
+      !classroom && entity === 'PERSONAL' && enabled
         ? (topicId, planId) => {
             setWritingStart({ topicId, planId });
             go('writing');
@@ -947,10 +968,6 @@ function Workspace({
       setKeyDialog(true);
       return;
     }
-    if (!reviewed && !quickRefine) {
-      setToast('请先确认本次输入和附件可发送给当前模型服务。');
-      return;
-    }
     if (entity === 'ENTERPRISE' && activeKb && !activeKb.l1PublicContent.trim()) {
       setToast('企业知识库尚无可用的已审核 L1 区，请修订知识库分区后再发送。');
       return;
@@ -1134,6 +1151,7 @@ function Workspace({
     await db.inspirations.put(row);
     setInspirations((all) => [row, ...all]);
     setInspiration('');
+    setCaptureOpen(false);
     setToast('灵感已保存到本机');
   };
   const useInspiration = async (item: InspirationItem) => {
@@ -1459,7 +1477,7 @@ function Workspace({
           </div>
           <div>
             <strong>文案工作台</strong>
-            <span>V1.3 · 本地工作区</span>
+            <span>{classroom ? '课堂版' : '完整版'}</span>
           </div>
         </div>
         {!existingOnly && (
@@ -1512,7 +1530,7 @@ function Workspace({
             ))}
           </div>
         )}
-        {enabled && entity === 'PERSONAL' && (
+        {enabled && entity === 'PERSONAL' && (!classroom || existingOnly || workspaceId !== defaultId(entity)) && (
           <ProjectPicker
             readOnly={existingOnly}
             switchTo={async (id) => {
@@ -1523,14 +1541,14 @@ function Workspace({
               )
                 return;
               try {
-                await change(entity, id, existingOnly ? 'library' : 'home', existingOnly);
+                await change(entity, id, existingOnly ? 'library' : classroom ? 'studio' : 'home', existingOnly);
               } catch (e) {
                 setToast((e as Error).message);
               }
             }}
           />
         )}
-        {!existingOnly && (
+        {!existingOnly && !classroom && (
           <button className="enterprise-trigger" onClick={() => setEnterpriseOpen(true)}>
             <Building2 size={15} />
             企业协同版
@@ -1542,7 +1560,7 @@ function Workspace({
             L1 对外素材
           </div>
         )}
-        {!existingOnly && (
+        {!existingOnly && (!classroom || captureOpen) && (
           <form className="quick-capture" onSubmit={saveInspiration}>
             <Lightbulb size={16} />
             <input
@@ -1558,7 +1576,7 @@ function Workspace({
           </form>
         )}
         <div className="top-actions">
-          {enabled ? (
+          {!classroom && enabled && (
             <span className="shortcut">
               {displayShortcut(settings.globalShortcut, isMac)
                 .split('+')
@@ -1567,7 +1585,8 @@ function Workspace({
                 ))}
               <span>呼出</span>
             </span>
-          ) : (
+          )}
+          {!enabled && (
             <span className="pwa-install-hint">点击浏览器地址栏可安装到桌面</span>
           )}
           {enabled && (
@@ -1583,9 +1602,11 @@ function Workspace({
               {modelSettings?.keyHint || '绑定模型 Key'}
             </button>
           )}
-          <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="打开设置">
-            <Settings2 size={18} />
-          </button>
+          {!classroom && (
+            <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="打开设置">
+              <Settings2 size={18} />
+            </button>
+          )}
         </div>
       </header>
       {demoMode && !existingOnly && (
@@ -1615,14 +1636,20 @@ function Workspace({
               }}
             >
               <WandSparkles size={19} />
-              <span>三端文案工作台</span>
+              <span>{classroom ? '写文案' : '三端文案工作台'}</span>
             </button>
           )}
+          {classroom && !existingOnly && classroomTools.map(([page, label, Icon]) => (
+            <button key={page} className={view === page ? 'active' : ''} onClick={() => go(page)}>
+              <Icon size={18} />
+              <span>{page === 'discovery' ? '热点搜索' : label}</span>
+            </button>
+          ))}
           <button className={view === 'library' ? 'active' : ''} onClick={() => go('library')}>
             <Archive size={19} />
             <span>文稿资产库</span>
           </button>
-          {!existingOnly && (
+          {!existingOnly && !classroom && (
             <>
               <button
                 className="advanced-nav-toggle"
@@ -1631,7 +1658,7 @@ function Workspace({
                 onClick={() => setAdvancedOpen((open) => !open)}
               >
                 <ChevronDown size={15} className={advancedOpen ? 'advanced-chevron open' : 'advanced-chevron'} />
-                <span>进阶创作中心<br />（V1.3）</span>
+                <span>进阶创作</span>
               </button>
               <div className="advanced-nav" id="advanced-navigation" hidden={!advancedOpen}>
                 {destinations.map(([page, label, Icon]) =>
@@ -1743,13 +1770,13 @@ function Workspace({
               </div>
               <section className="kb-section">
                 <div className="section-row">
-                  <span className="section-label">已挂载知识库</span>
-                  <button className="text-action" onClick={() => void pickKb()}>
+                  <span className="section-label">知识库</span>
+                  {activeKb && <button className="text-action" onClick={() => void pickKb()}>
                     <Upload size={14} />
-                    导入
-                  </button>
+                    重新导入
+                  </button>}
                 </div>
-                {entity === 'PERSONAL' && (
+                {!classroom && entity === 'PERSONAL' && (
                   <button className="text-action" onClick={() => go('interview')}>
                     个人知识库访谈
                   </button>
@@ -2095,8 +2122,8 @@ function Workspace({
                   }}
                   placeholder={
                     entity === 'ENTERPRISE'
-                      ? '粘贴已获授权对外使用的业务素材…'
-                      : '写下今天的工作切片、客户问题或一个零散想法…'
+                      ? '输入可公开的业务素材…'
+                      : '输入素材或想法…'
                   }
                   aria-label="创作素材"
                 />
@@ -2108,7 +2135,7 @@ function Workspace({
                       onClick={() => inputFileRef.current?.click()}
                     >
                       <Upload size={14} />
-                      添加参考文件
+                      添加附件
                     </button>
                     <input
                       ref={inputFileRef}
@@ -2118,31 +2145,18 @@ function Workspace({
                       accept=".md,.txt,.docx"
                       onChange={addAttachment}
                     />
-                    <span className="keyboard-hint">{isMac ? '⌘' : 'Ctrl'} + Enter 发送</span>
+                    <span className="input-count">{input.length} 字</span>
                   </div>
-                  <span className="input-count">{input.length} 字</span>
-                </div>
-                <div className="send-row">
-                  <label className="review-check">
-                    <input
-                      type="checkbox"
-                      checked={reviewed}
-                      onChange={(e) => setReviewed(e.target.checked)}
-                    />
-                    <span>
-                      我已检查素材和附件，确认可以发送至 <b>{settings.apiBaseUrl || '当前模型服务'}</b>
-                    </span>
-                  </label>
-                  <button type="submit" className="primary-button" disabled={busy || !input.trim()}>
+                  <button
+                    title={isMac ? '⌘ + Enter' : 'Ctrl + Enter'}
+                    type="submit"
+                    className="primary-button"
+                    disabled={busy || !input.trim()}
+                  >
                     {busy ? '生成中…' : '生成文案'}
                     <Send size={15} />
                   </button>
                 </div>
-                {(attachments.length > 0 || entity === 'ENTERPRISE') && (
-                  <p className="review-hint">
-                    发送内容包括手工输入与附件。不要发送客户机密、个人敏感信息或未授权资料。
-                  </p>
-                )}
               </form>
             </section>
 
@@ -2279,6 +2293,7 @@ function Workspace({
       {settingsOpen && (
         <SettingsDialog
           ctx={ctx}
+          switchLayout={existingOnly ? undefined : switchLayout}
           close={() => {
             setSettingsOpen(false);
             setApiKeyDraft('');
@@ -2424,7 +2439,7 @@ function ActivationPage(props: {
           </div>
           <div>
             <strong>文案工作台</strong>
-            <span>V1.3 · {desktopName} 本地版</span>
+            <span>{desktopName} 本地版</span>
           </div>
         </div>
         <div className="activation-copy">
@@ -2450,7 +2465,7 @@ function ActivationPage(props: {
             </span>
           </div>
         </div>
-        <span className="activation-build">{desktopName} 桌面端 · V1.3</span>
+        <span className="activation-build">{desktopName} 桌面端</span>
       </div>
       <div className="activation-main">
         <div className="activation-card">
@@ -3161,6 +3176,7 @@ function SkillsView({
 
 function SettingsDialog({
   ctx,
+  switchLayout,
   close,
   onRenew,
   settings: savedSettings,
@@ -3175,6 +3191,7 @@ function SettingsDialog({
   exportAll,
 }: {
   ctx?: CreativeContext;
+  switchLayout?: () => void;
   close: () => void;
   onRenew?: () => void;
   settings: LocalSettings;
@@ -3275,6 +3292,14 @@ function SettingsDialog({
           </button>
         </div>
         <div className="settings-scroll">
+          {switchLayout && ctx && (
+            <section className="settings-section row cw-between">
+              <strong>工作台布局 · {ctx.classroom ? '课堂版' : '完整版'}</strong>
+              <button type="button" className="secondary" disabled={ctx.busy} onClick={switchLayout}>
+                {ctx.classroom ? '切换到完整版' : '切换到课堂版'}
+              </button>
+            </section>
+          )}
           {desktop && (
             <section className="settings-section">
               <div className="settings-section-title">

@@ -333,3 +333,11 @@ export async function verifyNativeSave(app, exportCall, destination, backup = fa
   if (result.error) throw Error(result.error);
   return result.value;
 }
+
+export async function switchToFullLayout(app) {
+  await waitUntil(() => app.eval('!!document.querySelector(".nav-rail")'), '工作台导航');
+  await app.eval('document.querySelector("button[aria-label=系统设置]").click()');
+  await waitUntil(() => app.eval(clickText('切换到完整版', '.settings-modal')), '切换到完整版');
+  await waitUntil(() => app.eval('!!document.querySelector(".advanced-nav-toggle")'), '完整版导航');
+  await app.eval('document.querySelector(".settings-modal button[aria-label=关闭]").click()');
+}

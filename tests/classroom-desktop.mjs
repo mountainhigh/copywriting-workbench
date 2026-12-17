@@ -57,7 +57,10 @@ try {
   await set('#activation-code', code);
   await app.eval('document.querySelector("#activation-code").form.requestSubmit()');
   await inspect('!!document.querySelector("#gateway-pass-key")', '第 2 步显示');
-  assert.equal(await app.eval('document.querySelector(".advanced-nav-toggle").getAttribute("aria-expanded")'), 'false');
+  assert.deepEqual(
+    await app.eval('Array.from(document.querySelectorAll(".nav-rail button"), b => b.innerText.trim())'),
+    ['写文案', '热点搜索', '智能选题', '爆款拆解', '文稿资产库', '设置'],
+  );
   assert.match(await app.eval('document.querySelector(".setup-steps .setup-complete").textContent'), /离线授权/);
   await app.eval('document.querySelector(".gateway-advanced").open=true');
   await set('[name=gatewayBaseUrl]', 'http://127.0.0.1:' + gateway.address().port + '/v1');

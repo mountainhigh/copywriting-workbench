@@ -1,3 +1,4 @@
+import { switchToFullLayout } from './windows-driver.mjs';
 // Only use a disposable issuer and a clean Windows profile.
 import { launch, waitUntil, setControl, clickText, evaluateCall, verifyNativeSave } from './windows-driver.mjs';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -32,6 +33,7 @@ try {
   const code = issueLicense(issuer, await call('getDeviceCode'), '1', '离线验收').code;
   await set('#activation-code', code);
   await app.eval('document.querySelector("#activation-code").closest("form").requestSubmit()');
+  await switchToFullLayout(app);
   await el(select);
   assert.equal(await app.eval('document.querySelector(".advanced-nav-toggle").getAttribute("aria-expanded")'), 'false');
   const doc = { name: '公开资料.md', text: '合成项目甲专属文字TRAP_LOCAL_9009' };

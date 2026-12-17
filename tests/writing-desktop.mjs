@@ -1,3 +1,4 @@
+import { switchToFullLayout } from './windows-driver.mjs';
 // Disposable V1.3 integration profile. Model fixture uses an isolated loopback server.
 import { launch, waitUntil, evaluateCall, setControl } from './windows-driver.mjs';
 import { mkdtempSync } from 'node:fs';
@@ -44,6 +45,7 @@ try {
   const code = issueLicense(issuer, await call('getDeviceCode'), '1', '测试').code;
   await app.eval(setControl('#activation-code', code));
   await app.eval('document.querySelector("#activation-code").form.requestSubmit()');
+  await switchToFullLayout(app);
   await wait('.project-picker');
   await call('saveSettings', {
     apiBaseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',

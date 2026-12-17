@@ -139,7 +139,7 @@ try {
   const studio = async () => {
     await waitUntil(() => app.eval('Boolean(document.querySelector(".nav-rail"))'), '激活后进入工作区');
     if (!(await app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))')))
-      await app.eval(clickText('三端文案工作台', '.nav-rail'));
+      await app.eval(clickText('写文案', '.nav-rail'));
     await waitUntil(
       () => app.eval('Boolean(document.querySelector("textarea[aria-label=创作素材]"))'),
       '进入文案台',
@@ -360,9 +360,7 @@ try {
   await app.eval(clickText('确认并保存', '.kb-review-modal'));
   await waitUntil(() => app.eval('!document.querySelector(".kb-review-modal")'), '确认企业 L1');
   await app.eval(setControl('textarea[aria-label=创作素材]', publicSample.input));
-  await app.eval(
-    'document.querySelector(".composer .review-check input, .send-row .review-check input").click()',
-  );
+  assert.equal(await app.eval('!!document.querySelector(".composer .review-check")'), false);
   await app.eval(clickText('生成文案'));
   await waitUntil(
     () => app.eval('document.querySelectorAll(".output-card").length >= 8'),

@@ -260,9 +260,7 @@ try {
   );
   console.log('B01 升级成功，旧数据及配置保留，Web 不绑定 Key。');
 
-  assert.equal(await page.eval('document.querySelector(".advanced-nav-toggle").getAttribute("aria-expanded")'), 'false');
-  await page.eval('document.querySelector(".advanced-nav-toggle").click()');
-  await click('热点发现', '.nav-rail');
+  await click('热点搜索', '.nav-rail');
   await checked('.discovery-fields');
   assert.equal(await page.eval('document.querySelector(".discovery-fields").disabled'), true);
   assert.equal(await page.eval('document.querySelectorAll(".discovery-card").length'), 0);
@@ -279,7 +277,7 @@ try {
   await page.eval('document.querySelector(".draft-row").click()');
   assert.match(await download('导出 Word (.doc)', '.draft-actions', 'doc'), /旧文稿正文/);
   assert.match(await download('导出 Markdown', '.draft-actions', 'md'), /旧文稿正文/);
-  await page.eval('document.querySelector(".topbar button[aria-label=打开设置]").click()');
+  await page.eval('document.querySelector(".nav-rail button[aria-label=系统设置]").click()');
   await checked('.settings-modal');
   assert.doesNotMatch(
     await page.eval('document.querySelector(".settings-modal").textContent'),
@@ -318,7 +316,7 @@ try {
     '再次载入',
   );
   await verify(records, 30);
-  await click('三端文案工作台', '.nav-rail');
+  await click('写文案', '.nav-rail');
   await checked('.composer');
   await page.eval(setControl('textarea[aria-label=创作素材]', '本地演示素材'));
   await click('生成文案', '.composer');
