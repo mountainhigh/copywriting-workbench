@@ -77,9 +77,7 @@ let quitting = false;
 let licenseTimer: ReturnType<typeof setTimeout> | undefined;
 const activeRequests = new Map<string, AbortController>();
 const lockedSessions = new Set<string>();
-type QuickRefineGrant = { context: string; answer: string };
-const quickRefineGrants = new Map<string, QuickRefineGrant>();
-let quickGrantRevision = 0;
+let generationContextRevision = 0;
 const quickRefinePrompts: Record<QuickRefineId, string> = {
   deai: '去 AI 味：删掉书面套话和空洞连接词，改用自然短句，保留原有事实、结构和标题。',
   conversational: '更口语：把已有成稿改成自然、克制、容易朗读的口语，保留原有事实、结构和标题。',
@@ -94,6 +92,7 @@ type State = {
   projectEdits?: Record<string, string>;
   pendingOp?: PendingEdit;
   settings?: Omit<SettingsUpdate, 'apiKey'>;
+  gatewayDefaultsMigrated?: true;
   encryptedKey?: string;
   keyEndpoint?: string;
   knowledge: Record<string, KnowledgeBaseRecord>;
@@ -104,6 +103,7 @@ type State = {
   encryptedTikHubKey?: string;
 };
 let state: State = {
+  gatewayDefaultsMigrated: true,
   projectRegistry: defaults(),
   directoryBindings: {},
   approvals: {},
@@ -142,9 +142,8 @@ async function loadState() {
     const settings: State['settings'] = {
       apiBaseUrl: safeBaseUrl(rawSettings.apiBaseUrl) ?? DEFAULT_SETTINGS.apiBaseUrl,
       modelName:
-        typeof rawSettings.modelName === 'string'
-          ? rawSettings.modelName.slice(0, 120)
-          : DEFAULT_SETTINGS.modelName,
+        (typeof rawSettings.modelName === 'string' && rawSettings.modelName.trim().slice(0, 120)) ||
+        DEFAULT_SETTINGS.modelName,
       globalShortcut:
         typeof rawSettings.globalShortcut === 'string'
           ? rawSettings.globalShortcut.slice(0, 80)
@@ -152,7 +151,17 @@ async function loadState() {
       minimizeToTray: rawSettings.minimizeToTray !== false,
       launchAtLogin: Boolean(rawSettings.launchAtLogin),
     };
+    // Keep keys bound to their original endpoint during the legacy preset upgrade.
+    if (
+      raw.gatewayDefaultsMigrated !== true &&
+      settings.apiBaseUrl === 'https://api.openai.com/v1' &&
+      settings.modelName === 'gpt-4o-mini'
+    ) {
+      settings.apiBaseUrl = DEFAULT_API_BASE_URL;
+      settings.modelName = DEFAULT_MODEL_NAME;
+    }
     state = {
+      gatewayDefaultsMigrated: true,
       schemaVersion: raw.schemaVersion,
       projectRegistry: raw.projectRegistry ?? defaults(),
       directoryBindings: raw.directoryBindings ?? {},
@@ -534,8 +543,7 @@ let sequence = 0;
 function invalidateRequests() {
   for (const c of activeRequests.values()) c.abort();
   reviewedDocumentPreviews.clear();
-  quickRefineGrants.clear();
-  quickGrantRevision++;
+  generationContextRevision++;
 }
 function switchProject(mode: EntityMode, id = defaultId(mode)) {
   const project = state.projectRegistry.find((p) => p.id === id && p.entityMode === mode);
@@ -886,26 +894,6 @@ function registerIpc() {
     await unlockApiKey();
     const key = getKey();
     const { apiBaseUrl, modelName } = publicSettings();
-    await review(
-      win!,
-      '测试模型连接',
-      apiBaseUrl,
-      {
-        method: 'GET',
-        path: '/models',
-        fallback: '仅在 404 或 405 时 POST /chat/completions',
-        model: modelName,
-        message: '回复 OK',
-      },
-      new AbortController().signal,
-    );
-    await requireLicense();
-    if (
-      publicSettings().apiBaseUrl !== apiBaseUrl ||
-      publicSettings().modelName !== modelName ||
-      key !== getKey()
-    )
-      throw Error('接收方已变化，请重新测试');
     const options = {
       headers: {
         Authorization: `Bearer ${key}`,
@@ -1119,9 +1107,8 @@ function registerIpc() {
   handle('generation:cancel', (_e, requestId: string) => {
     activeRequests.get(String(requestId))?.abort();
   });
-  handle('generation:invalidate-quick-refine', () => {
-    quickRefineGrants.clear();
-    quickGrantRevision++;
+  handle('generation:invalidate-context', () => {
+    generationContextRevision++;
   });
   handle('generation:start', async (event, request: GenerateRequest) => generate(event, request));
   handle('clipboard:copy', (_e, text) => {
@@ -1175,7 +1162,6 @@ function registerIpc() {
       await review(
         win!,
         '另存当前内容',
-        '仅本机记录 · 不联网',
         {
           项目: state.projectRegistry.find((p) => p.id === scope.workspaceId)?.displayName,
           格式: format,
@@ -1253,7 +1239,7 @@ const L3 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?
 const L2 = /^#{1,6}\s*(?:[一二三四五六七八九十〇零\d]+[、.．)）]?\s*)?L2\s*[-—：:].*$/im;
 async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest): Promise<string> {
   const owner = currentScope();
-  const requestGrantRevision = quickGrantRevision;
+  const requestContextRevision = generationContextRevision;
   await requireLicense();
   await unlockApiKey();
   assertCurrent(owner);
@@ -1267,12 +1253,11 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     !Array.isArray(req.attachments) ||
     req.attachments.length > 5 ||
     (req.quickRefine !== undefined && !Object.hasOwn(quickRefinePrompts, req.quickRefine)) ||
-    req.reviewed !== true ||
     (req.stance !== undefined && !['甲方', '乙方'].includes(req.stance)) ||
     (req.refinement !== undefined &&
       (typeof req.refinement !== 'string' || req.refinement.length > 2000))
   )
-    throw new Error('创作请求格式无效、未完成审核或超出长度限制');
+    throw new Error('创作请求格式无效或超出长度限制');
   const session = state.sessions[req.sessionId];
   if (!session) throw new Error('会话不存在，请新建会话后重试');
   validOwner(session);
@@ -1298,11 +1283,11 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
   const quickAction = req.quickRefine;
   if (quickAction) {
     if (req.input.trim() || attachments.length || req.refinement)
-      throw new Error('快捷改稿不接受新增文字或附件，请使用普通发送并完成审核');
+      throw new Error('快捷改稿不接受新增文字或附件，请使用普通发送');
     const previous =
       state.historyEndpoint?.[session.id] === endpoint ? state.history[session.id]?.at(-1) : undefined;
     if (!previous || previous.role !== 'assistant' || !previous.content.trim())
-      throw new Error('没有可供快捷改稿的上一条回答，请先正常发送并审核');
+      throw new Error('没有可供快捷改稿的上一条回答，请先正常发送');
   }
   if (!userContent.trim() && !quickAction) throw new Error('请输入创作素材');
   if (L3.test(userContent) || attachments.some((a) => L3.test(a.text)))
@@ -1312,6 +1297,7 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
   const containsL2 = L2.test(userContent) || attachments.some((a) => L2.test(a.text));
   let allowL2 = false;
   if (session.purpose === 'internal') {
+    if (req.reviewed !== true) throw Error('请确认企业助手的发送内容');
     if (!['CONTRACT_AUDIT', 'PROPOSAL_ADVISOR', 'MEETING_ACTION'].includes(session.skill ?? ''))
       throw new Error('所选内部技能无效');
     if (session.skill === 'MEETING_ACTION' && containsL2)
@@ -1366,30 +1352,6 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
     ];
     if (session.purpose === 'public')
       await publicGuard(get, state.knowledge, JSON.stringify([messages, kb?.l1PublicContent]));
-    const grantContext = digest({
-      owner,
-      session: [session.id, session.workspaceId, session.entityMode, session.platformMode, session.purpose, session.skill, session.kbId],
-      kb: kb && [kb.id, kb.updatedAt, kb.reviewed, kb.l1PublicContent, kb.l2InternalContent],
-      endpoint,
-      model: s.modelName,
-      key: digest(before),
-      strategyIds: req.strategyIds ?? [],
-      strategyRules: rules,
-      l2Recipient: req.l2Recipient ? normalizeBaseUrl(req.l2Recipient) : '',
-    });
-    const currentGrant = quickRefineGrants.get(session.id);
-    const canAuthorizeQuickRefine =
-      session.purpose === 'public' &&
-      Boolean(kb?.reviewed && kb.l1PublicContent?.trim()) &&
-      attachments.length === 0 &&
-      !containsL2 &&
-      !allowL2;
-    const maySkipReview = Boolean(
-      canAuthorizeQuickRefine &&
-        quickAction &&
-        currentGrant?.context === grantContext &&
-        currentGrant.answer === digest(previousAnswer),
-    );
     const check = async () => {
       await requireLicense();
       if (session.purpose === 'public')
@@ -1405,21 +1367,10 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
         creative.current() !== session.entityMode
       )
         throw Error('已取消或上下文已变化，请重新确认');
-      if (quickGrantRevision !== requestGrantRevision)
-        throw Error('快捷改稿授权已失效，请重新审核');
-      if (maySkipReview && quickRefineGrants.get(session.id) !== currentGrant)
-        throw Error('快捷改稿授权已失效，请重新审核');
+      if (generationContextRevision !== requestContextRevision)
+        throw Error('创作上下文已变化，请重新发送');
+      assertCurrent(owner);
     };
-    const authorizedQuickRefine = maySkipReview
-      ? false
-      : await review(
-          win!,
-          session.purpose === 'public' ? '公开文案' : '企业内用',
-          endpoint + '/chat/completions · ' + s.modelName,
-          outgoing,
-          controller.signal,
-          { allowNextQuickRefine: canAuthorizeQuickRefine },
-        );
     await check();
     await streamChatCompletion(
       { ...s, apiKey: getKey() } as any,
@@ -1447,13 +1398,6 @@ async function generate(event: Electron.IpcMainInvokeEvent, req: GenerateRequest
       { role: 'user' as const, content: user },
       { role: 'assistant' as const, content: output },
     ].slice(-24);
-    if (quickAction && maySkipReview) {
-      quickRefineGrants.set(session.id, { context: grantContext, answer: digest(output) });
-    } else if (authorizedQuickRefine && canAuthorizeQuickRefine && quickGrantRevision === requestGrantRevision) {
-      quickRefineGrants.set(session.id, { context: grantContext, answer: digest(output) });
-    } else if (!quickAction) {
-      quickRefineGrants.delete(session.id);
-    }
     state.historyEndpoint ??= {};
     state.historyEndpoint[session.id] = endpoint;
     session.updatedAt = Date.now();

@@ -1,5 +1,6 @@
 import { AppSettings } from '../types/workbench';
 import { formatDiagnostic } from './diagnostics';
+import { assertNoSensitiveContent } from './sensitiveContent';
 
 export interface StreamCallbacks {
   onChunk: (partialText: string) => void;
@@ -15,6 +16,7 @@ export async function streamChatCompletion(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!settings.apiKey?.trim()) { callbacks.onError(formatDiagnostic({ kind: 'apiKey' })); return; }
+  for (const { content } of messages) assertNoSensitiveContent(content);
   const endpoint = `${settings.apiBaseUrl.replace(/\/+$/, '')}/chat/completions`;
   const request = () => fetch(endpoint, {
       method: 'POST',

@@ -41,7 +41,7 @@ const api: DesktopAPI = {
   createSession: (scope) => invoke('session:create', scope),
   removeSession: (id) => invoke('session:remove', id),
   generate: (request) => invoke('generation:start', request),
-  invalidateQuickRefine: () => invoke('generation:invalidate-quick-refine'),
+  invalidateGenerationContext: () => invoke('generation:invalidate-context'),
   cancelGeneration: (requestId) => invoke('generation:cancel', requestId),
   onChunk: (callback) => {
     const listener = (_event: Electron.IpcRendererEvent, id: string, text: string) =>

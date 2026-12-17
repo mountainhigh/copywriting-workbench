@@ -83,7 +83,7 @@ export interface DesktopAPI extends CreativeAPI {
   createSession(scope: SessionScope): Promise<ScopedSession>;
   removeSession(id: string): Promise<void>;
   generate(request: GenerateRequest): Promise<string>;
-  invalidateQuickRefine(): Promise<void>;
+  invalidateGenerationContext(): Promise<void>;
   cancelGeneration(requestId: string): Promise<void>;
   onChunk(callback: (requestId: string, text: string) => void): () => void;
   onLicenseStatus(callback: (status: LicenseStatus) => void): () => void;

@@ -513,7 +513,7 @@ export function WritingPanel({
       fail('请在正文中选取要改写的段落，并填写要求。');
       return;
     }
-    if ((dirty || !id) && !confirm('模型任务需要绑定稿件版本。保存草稿后继续审核外发内容？')) return;
+    if ((dirty || !id) && !confirm('模型任务需要绑定稿件版本。先保存草稿再继续？')) return;
     void run(async () => {
       const ref = await persist();
       const data = await request({

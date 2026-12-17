@@ -148,7 +148,7 @@ export function registerWriting(host: Host) {
         scopeCheck();
       }
       async function confirm(title: string, data: unknown) {
-        await review(host.window(), title, '仅本机记录 · 不联网', data, ctrl.signal);
+        await review(host.window(), title, data, ctrl.signal);
         await recheck();
       }
       const now = Date.now();
@@ -532,13 +532,6 @@ export function registerWriting(host: Host) {
           ensure(settingsHash === writingDigest(await host.settings()), changed);
           scopeCheck();
         };
-        await review(
-          host.window(),
-          '项目创作 · ' + task,
-          settings.apiBaseUrl + '/chat/completions · ' + settings.modelName,
-          messages,
-          ctrl.signal,
-        );
         await stable();
         let output = '';
         const signal = AbortSignal.any([ctrl.signal, AbortSignal.timeout(120000)]);

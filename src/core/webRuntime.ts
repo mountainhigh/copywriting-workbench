@@ -31,7 +31,7 @@ export type WebRuntime = Omit<
   | 'backup'
   | 'writing'
   | 'exportDraft'
-  | 'invalidateQuickRefine'
+  | 'invalidateGenerationContext'
 >;
 
 const SETTINGS_KEY = 'workbench_web_settings_v1';

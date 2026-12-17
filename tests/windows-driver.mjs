@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { tmpdir, platform } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createRequire } from 'node:module';
 
 export async function waitUntil(action, label, timeout = 20_000) {
   const deadline = Date.now() + timeout;
@@ -66,8 +67,6 @@ function reviewDriver(port) {
               const cancel = document.querySelector('a[href="https://cancel.invalid/"]');
               if (!document.querySelector('pre')?.textContent || !approve || !cancel) return null;
               if (!/^https:\\/\\/approve\\.invalid\\/[a-f0-9]{64}(?:\\/approved)?(?:\\?quick=1)?$/.test(approve?.href ?? '')) return null;
-              const grant = document.getElementById('quick-grant');
-              if (${action === 'approve-with-quick-grant' ? 'true' : 'false'}) { if (!grant) return null; grant.checked = true; }
               const data = {
                 title: document.querySelector('strong').textContent,
                 receiver: document.querySelector('header').firstChild.textContent.trim(),
@@ -113,18 +112,21 @@ function reviewDriver(port) {
       return stop;
     },
     reviewOnce(action = 'approve') {
-      if (auto || !['cancel', 'approve', 'approve-with-quick-grant'].includes(action))
+      if (auto || !['cancel', 'approve'].includes(action))
         throw Error('请先关闭自动确认并指定审核操作');
-      return waitUntil(() => respond(action), '外发审核弹窗');
+      return waitUntil(() => respond(action), '本机确认弹窗');
     },
   };
 }
 
 export async function launch(executable, dataPath, extraArgs = []) {
   const port = await getPort();
+  const entry = executable.endsWith('.cjs') ? [executable] : [];
+  if (entry.length) executable = createRequire(import.meta.url)('electron');
   const process = spawn(
     executable,
     [
+      ...entry,
       ...extraArgs,
       '--remote-debugging-port=' + port,
       '--remote-debugging-address=127.0.0.1',

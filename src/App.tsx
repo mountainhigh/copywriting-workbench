@@ -95,8 +95,8 @@ const desktopName = isMac ? 'macOS' : 'Windows';
 type BrowserRuntime = (typeof import('./core/webRuntime'))['webRuntime'];
 let browserRuntime: BrowserRuntime | undefined;
 const api = () => desktopApi() ?? browserRuntime;
-const invalidateQuickRefine = () => {
-  void desktopApi()?.invalidateQuickRefine().catch(() => undefined);
+const invalidateGenerationContext = () => {
+  void desktopApi()?.invalidateGenerationContext().catch(() => undefined);
 };
 const uid = () =>
   typeof crypto.randomUUID === 'function'
@@ -757,7 +757,7 @@ function Workspace({
   }, [entity, platform]);
 
   const strategyScope = JSON.stringify(strategyIds);
-  useEffect(invalidateQuickRefine, [activeKb?.id, activeKb?.updatedAt, platform, purpose, skill, strategyScope]);
+  useEffect(invalidateGenerationContext, [activeKb?.id, activeKb?.updatedAt, platform, purpose, skill, strategyScope]);
 
   useEffect(() => {
     if (!session) return;
@@ -884,7 +884,7 @@ function Workspace({
     }
   };
   const selectKb = async (kb: KnowledgeBaseRecord) => {
-    if (kb.id !== activeKb?.id) invalidateQuickRefine();
+    if (kb.id !== activeKb?.id) invalidateGenerationContext();
     await db.transaction('rw', db.knowledgeBases, async () => {
       await db.knowledgeBases.where('workspaceId').equals(workspaceId).modify({ isActive: false });
       await db.knowledgeBases.update(kb.id, { isActive: true });
@@ -906,7 +906,7 @@ function Workspace({
 
   const addAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = [...(e.target.files || [])];
-    if (files.length) invalidateQuickRefine();
+    if (files.length) invalidateGenerationContext();
     const docs: LocalDocument[] = [];
     for (const file of files) {
       try {
@@ -1317,7 +1317,7 @@ function Workspace({
     }
   };
   const openSession = (item: ChatSession) => {
-    if (item.id !== session?.id) invalidateQuickRefine();
+    if (item.id !== session?.id) invalidateGenerationContext();
     origin.current = {
       originTopicId: item.originTopicId,
       originPlanEntryId: item.originPlanEntryId,
@@ -1827,7 +1827,7 @@ function Workspace({
                           ? activeKb.l1PublicContent
                             ? `L1 区已审核 · 屏蔽 ${activeKb.blockedCharCount.toLocaleString()} 字符`
                             : '分区待修订 · 对外发送已锁定'
-                          : '个人资料已挂载 · 发送前仍需逐次确认'}
+                          : '个人资料已挂载'}
                       </span>
                     </div>
                     <button
@@ -2020,12 +2020,8 @@ function Workspace({
                     <div>
                       <strong>先提供本次要处理的素材</strong>
                       <p>
-                        你可以描述一个工作切片、观点或案例。每次发送前都需要检查并确认内容适合交给当前模型服务。
+                        描述一个工作场景、观点或案例。发送前会在本机检查常见敏感信息。
                       </p>
-                    </div>
-                    <div className="welcome-rule">
-                      <span>01</span>核对素材与附件 <span>02</span>确认接收方 <span>03</span>
-                      检查生成内容
                     </div>
                   </div>
                 )}
@@ -2096,7 +2092,7 @@ function Workspace({
                         <button
                           type="button"
                           onClick={() => {
-                            invalidateQuickRefine();
+                            invalidateGenerationContext();
                             setAttachments((all) => all.filter((_, index) => index !== i));
                             setReviewed(false);
                           }}

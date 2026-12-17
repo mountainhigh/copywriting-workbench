@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { issueLicense } from '../tools/license-admin/signing.mjs';
@@ -34,6 +34,10 @@ await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
 const profile = mkdtempSync(join(tmpdir(), 'cw-classroom-'));
 const binary = resolve(process.argv[2] ?? '.test-output/win-classroom/CopywritingWorkbench.exe');
 const issuer = resolve(process.argv[3] ?? '.test-output/issuer12');
+writeFileSync(join(profile, 'workbench-private.json'), JSON.stringify({
+  settings: { apiBaseUrl: 'https://api.openai.com/v1', modelName: 'gpt-4o-mini' },
+  keyEndpoint: 'https://api.openai.com/v1',
+}));
 let app;
 
 try {
@@ -62,17 +66,19 @@ try {
     ['写文案', '热点搜索', '智能选题', '爆款拆解', '文稿资产库', '设置'],
   );
   assert.match(await app.eval('document.querySelector(".setup-steps .setup-complete").textContent'), /离线授权/);
+  const migrated = await call('getSettings');
+  assert.equal(migrated.apiBaseUrl, 'https://token.zhisuaninfo.com/v1');
+  assert.equal(migrated.modelName, 'DeepSeek-V4.1-Flash');
+  assert.equal(migrated.hasKey, false);
   await app.eval('document.querySelector(".gateway-advanced").open=true');
   await set('[name=gatewayBaseUrl]', 'http://127.0.0.1:' + gateway.address().port + '/v1');
   await set('[name=gatewayModel]', 'classroom');
   await set('#gateway-pass-key', '  sk-invalid-classroom-fixture  ');
   await click('一键测通', '.gateway-dialog');
-  await app.reviewOnce();
   await inspect('document.querySelector(".gateway-error")?.textContent.includes("API Key")', '401 中文诊断');
   assert.equal(testRequests, 1);
   await set('#gateway-pass-key', '  ' + testKey + '  ');
   await click('一键测通', '.gateway-dialog');
-  await app.reviewOnce();
   await inspect('document.querySelectorAll(".setup-steps .setup-complete").length === 2', '授权与连通均通过');
   await inspect('!document.querySelector(".gateway-dialog") && !!document.querySelector(".kb-picker")', '向导自动进入工作台');
 
@@ -112,11 +118,8 @@ try {
   const generate = (body) => call('generate', {
     requestId: crypto.randomUUID(), sessionId: session.id, input: '', attachments: [], reviewed: true, ...body,
   });
-  const [firstReview] = await Promise.all([
-    app.reviewOnce('approve-with-quick-grant'),
-    generate({ input: '请生成三端文案。' }),
-  ]);
-  assert.match(JSON.stringify(firstReview.payload), /课堂模拟公开纯文本/);
+  await generate({ input: '请生成三端文案。', reviewed: false });
+  assert.match(JSON.stringify(modelBodies[0]), /课堂模拟公开纯文本/);
   await generate({ quickRefine: 'deai' });
   await generate({ quickRefine: 'shorten30' });
   assert.equal(modelBodies.length, 3);
@@ -126,12 +129,11 @@ try {
     quickRefine: 'deai', attachments: [{ name: '新附件.txt', text: '新增参考' }],
   }));
   assert.equal(modelBodies.length, 3);
-  await call('invalidateQuickRefine');
-  const cancelled = assert.rejects(generate({ quickRefine: 'conversational' }), /取消|审核/);
-  await app.reviewOnce('cancel');
-  await cancelled;
-  assert.equal(modelBodies.length, 3);
-  console.log('L1 首次审核、自愿免审的连续改稿、拒绝任意素材和附件、重置后重新审核通过。');
+  const phone = '138 0000 0000';
+  await assert.rejects(generate({ input: '联系手机号 ' + phone }), /手机号/);
+  await assert.rejects(generate({ input: '查看附件', attachments: [{ name: '参考.txt', text: '【内部机密】' }] }), /保密标记/);
+  assert.equal(modelBodies.length, 3, '敏感正文及附件不得产生网络请求');
+  console.log('公开文案和快捷改稿直接发送，敏感正文和附件本机阻止，L2 未外发。');
 } catch (error) {
   console.error('模拟网关请求数', testRequests);
   console.error(await app?.eval('document.querySelector(".gateway-dialog")?.innerText').catch(() => ''));

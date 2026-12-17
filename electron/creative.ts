@@ -1,7 +1,8 @@
 import { clipboard, safeStorage, shell, type BrowserWindow } from 'electron';
 import { assertCurrent, currentScope } from '../src/core/project';
 import { assemble, publicGuard, reader, type ProjectGrants } from './context';
-import { digest, review } from './review';
+import { digest } from './review';
+import { assertNoSensitiveContent } from '../src/core/sensitiveContent';
 import { instruction, tasks, validateOutput } from './contract';
 import { runSearch, searchUrl, TEST_SEARCH } from './search';
 import { safeUrl, type SearchInput } from '../src/core/sources';
@@ -17,14 +18,6 @@ type Host = {
   state(): { encryptedSearchKey?: string; encryptedTikHubKey?: string; knowledge: Record<string, KnowledgeBaseRecord> };
   persist(): Promise<void>;
   active: Map<string, AbortController>;
-};
-const labels = {
-  interviewFollowup: '访谈追问',
-  interviewOrganize: '整理档案',
-  styleBuild: '提炼表达规则',
-  topicGenerate: '智能选题',
-  contentAnalyze: '内容拆解',
-  planGenerate: '一周计划',
 };
 export function creativeService(host: Host) {
   let verified = false;
@@ -166,15 +159,7 @@ export function creativeService(host: Host) {
             throw Error('请先在设置配置并测试 Brave 搜索密钥');
           if (data.provider === 'tikhub' && (!cipher || (!test && !tikHubVerified)))
             throw Error('请先在设置配置并测试 TikHub 密钥');
-          await review(
-            host.window(),
-            test ? '搜索连接测试' : '检索公开资料',
-            new URL(url).hostname,
-            data.provider === 'tikhub' ? { url, localFilter: data.query } : { query: data.query, range: data.range, url },
-            signal,
-          );
-          await check();
-          await publicGuard(get, state.knowledge, data.query);
+          if (data.provider !== 'tikhub') assertNoSensitiveContent(data.query);
           if (cipher !== (data.provider === 'tikhub' ? state.encryptedTikHubKey : state.encryptedSearchKey)) throw Error('搜索配置已变化，请重试');
           let key = '';
           if (data.provider === 'brave' || data.provider === 'tikhub') {
@@ -259,13 +244,6 @@ export function creativeService(host: Host) {
             throw Error('资料或接收方已变化，请重新审核');
           await check();
         };
-        await review(
-          host.window(),
-          labels[name],
-          settings.apiBaseUrl + '/chat/completions · ' + settings.modelName,
-          messages,
-          signal,
-        );
         await validate();
         let output = '';
         const timeout = AbortSignal.timeout(120000);

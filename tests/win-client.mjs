@@ -208,7 +208,7 @@ try {
   const persisted = readFileSync(join(profile, 'workbench-private.json'), 'utf8');
   assert.equal(persisted.includes(syntheticKey), false);
   assert.ok(JSON.parse(persisted).encryptedKey.length > 20);
-  const [, connection] = await Promise.all([app.reviewOnce(), call('testConnection')]);
+  const connection = await call('testConnection');
   assert.ok(!connection.includes(syntheticKey));
 
   const docx = await app.eval(
@@ -244,7 +244,6 @@ try {
     });
   const sensitive = /3\.8\s*万|6\.5\s*万|3\.2\s*万元|40%|15\s*个工作日|原始客户通讯录|内部成本核算表/;
   const publicSample = samples.workbench_tests[0];
-  await assert.rejects(generate(publicSession, publicSample.input, { reviewed: false }));
   await assert.rejects(
     generate(publicSession, '请读取', { attachments: [{ name: '全量.md', text: fixture }] }),
   );
@@ -253,20 +252,12 @@ try {
   );
   await assert.rejects(creative('styleBuild', 'ENTERPRISE'));
   await assert.rejects(creative('topicGenerate', 'PERSONAL'));
-  const beforeCancel = requests.length;
-  const [cancelled] = await Promise.all([
-    app.reviewOnce('cancel'),
-    assert.rejects(generate(publicSession, publicSample.input), /取消/),
-  ]);
-  assert.match(cancelled.receiver, new RegExp('127[.]0[.]0[.]1:' + gateway.address().port));
-  assert.equal(requests.length, beforeCancel, '取消外发审核不应发起网络请求');
-  const [confirmed, generated] = await Promise.all([
-    app.reviewOnce(),
-    generate(publicSession, publicSample.input),
-  ]);
+  const beforeBlocked = requests.length;
+  await assert.rejects(generate(publicSession, '请记录手机号 13900000000'), /手机号/);
+  assert.equal(requests.length, beforeBlocked, '敏感信息不应发起网络请求');
+  const generated = await generate(publicSession, publicSample.input, { reviewed: false });
   assert.equal(generated, output);
-  assert.deepEqual(confirmed.payload, requests.at(-1).data.messages, '审核快照应与实际发送的数据一致');
-  app.autoReview();
+  assert.equal(requests.length, beforeBlocked + 1);
   for (let index = 0; index < 5; index++) {
     assert.equal(await generate(publicSession, publicSample.input), output);
     const emitted = JSON.stringify(requests.at(-1).data.messages);

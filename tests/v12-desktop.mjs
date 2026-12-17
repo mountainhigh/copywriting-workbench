@@ -187,24 +187,18 @@ try {
   }
   await app.screenshot(resolve('.test-output/review12.png'));
   await action('AI 追问 · 0/3');
-  const follow = await app.reviewOnce();
   await has('现有回答已足够');
-  assert.doesNotMatch(JSON.stringify(follow), /PRIVATE_TRAP|未审核内容/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /PRIVATE_TRAP|未审核内容/);
   await action('AI 整理');
-  const preview = await app.reviewOnce();
   await has('AI 整理建议');
-  assert.deepEqual(preview.payload, requests.at(-1));
-  assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_TRAP|未审核内容|sk-e2e/);
+  assert.doesNotMatch(JSON.stringify(requests.at(-1)), /PRIVATE_TRAP|未审核内容|sk-e2e/);
   await action('确认并挂载公开版');
   await has('本地生成表达规则');
   const kb = (await read('knowledgeBases'))[0];
   assert.match(kb.l1PublicContent, /课堂培训师/);
   assert.doesNotMatch(kb.rawContent, /PRIVATE_TRAP|未审核内容/);
   const interview = (await read('kbInterviews'))[0];
-  const [, styleResult] = await Promise.all([
-    app.reviewOnce(),
-    task('styleBuild', { interviewId: interview.id, revision: interview.reviewRevision }),
-  ]);
+  const styleResult = await task('styleBuild', { interviewId: interview.id, revision: interview.reviewRevision });
   assert.equal(styleResult.rules.length, 3);
   await action('本地生成表达规则');
   await action('保存为策略');
@@ -219,10 +213,6 @@ try {
   await action('用所选素材策划选题');
   await check('!!document.querySelector(".strategy-picker input")');
   await app.eval('document.querySelector(".strategy-picker input").click()');
-  await action('生成 5 个选题');
-  await app.reviewOnce('cancel');
-  await has('已取消');
-  assert.equal((await read('topicItems')).length, 0);
   invalid = true;
   const stop = app.autoReview();
   await action('生成 5 个选题');
